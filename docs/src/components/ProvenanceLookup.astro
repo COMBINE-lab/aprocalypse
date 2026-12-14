@@ -1,0 +1,1718 @@
+---
+// Browser-only contributor provenance lookup tool embedded in the aPRocalypse Starlight site.
+// All requests go directly from the visitor's browser to https://api.github.com.
+---
+
+<div class="prov-app" id="prov-app">
+  <div class="prov-notice">
+    <strong>Public GitHub context only — zero server storage, no trust score.</strong>
+    Requests run directly in your browser against <code>api.github.com</code>. First-time
+    contributors are always shown neutrally; caution flags reflect observable cross-repo patterns
+    with clickable GitHub links so maintainers can verify every signal directly.
+  </div>
+
+  <form class="prov-form" id="prov-form" autocomplete="off">
+    <div class="prov-field prov-field-user">
+      <label for="prov-user">GitHub username</label>
+      <input
+        id="prov-user"
+        name="user"
+        type="text"
+        placeholder="e.g. rob-p"
+        required
+        spellcheck="false"
+      />
+    </div>
+    <div class="prov-field prov-field-repo">
+      <label for="prov-repo">Target repository <span class="prov-opt">(optional)</span></label>
+      <input
+        id="prov-repo"
+        name="repo"
+        type="text"
+        placeholder="owner/repo (e.g. COMBINE-lab/salmon)"
+        spellcheck="false"
+      />
+    </div>
+    <button type="submit" class="prov-btn prov-btn-primary" id="prov-submit">
+      Inspect contributor
+    </button>
+  </form>
+
+  <div class="prov-toolbar">
+    <div class="prov-quick">
+      <span class="prov-muted">Try an example:</span>
+      <button type="button" class="prov-chip" data-example-user="rob-p" data-example-repo="COMBINE-lab/salmon">
+        @rob-p · COMBINE-lab/salmon
+      </button>
+      <button type="button" class="prov-chip" data-example-user="dtolnay" data-example-repo="serde-rs/serde">
+        @dtolnay · serde-rs/serde
+      </button>
+    </div>
+    <div class="prov-toolbar-right">
+      <span class="prov-rate" id="prov-rate" hidden></span>
+      <button type="button" class="prov-link-btn" id="prov-token-toggle">
+        Optional GitHub token (GraphQL + 5,000 req/hr)
+      </button>
+    </div>
+  </div>
+
+  <div class="prov-token-panel" id="prov-token-panel" hidden>
+    <p class="prov-token-note">
+      Anonymous lookups use 2–3 REST calls (10 Search API req/min per IP). Adding a read-only
+      GitHub personal access token upgrades lookups to a single <strong>GraphQL</strong> query
+      (5,000 req/hr) and unlocks review-comment reply rate, org memberships, and language/topic
+      affinity. Your token stays strictly in this browser’s <code>localStorage</code> and is only
+      sent to <code>api.github.com</code>.
+    </p>
+    <div class="prov-token-row">
+      <input
+        id="prov-token-input"
+        type="password"
+        placeholder="ghp_... or github_pat_... (no write scopes needed)"
+        autocomplete="off"
+      />
+      <button type="button" class="prov-btn prov-btn-secondary" id="prov-token-save">Save locally</button>
+      <button type="button" class="prov-btn prov-btn-ghost" id="prov-token-clear">Clear</button>
+    </div>
+    <div class="prov-token-status" id="prov-token-status"></div>
+  </div>
+
+  <div class="prov-status" id="prov-status" hidden></div>
+
+  <div class="prov-results" id="prov-results" hidden></div>
+
+  <details class="prov-bookmarklet-box">
+    <summary>One-click GitHub PR bookmarklet</summary>
+    <p>
+      Drag the link below to your browser’s bookmarks bar. When you are viewing any GitHub pull
+      request page (<code>github.com/owner/repo/pull/123</code>), click it to open this lookup tool
+      pre-filled with that PR’s author and repository.
+    </p>
+    <a class="prov-bookmarklet-link" id="prov-bookmarklet" href="#">
+      Check PR Provenance (aPRocalypse)
+    </a>
+  </details>
+</div>
+
+<style>
+  .prov-app {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-top: 1rem;
+  }
+
+  .prov-notice {
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: var(--sl-color-gray-2);
+  }
+
+  .prov-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: flex-end;
+    padding: 1rem;
+    border-radius: 12px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+  }
+
+  .prov-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    flex: 1 1 200px;
+  }
+
+  .prov-field label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--sl-color-gray-2);
+  }
+
+  .prov-opt {
+    font-weight: 400;
+    color: var(--sl-color-gray-3);
+  }
+
+  .prov-field input,
+  .prov-token-row input {
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid var(--sl-color-gray-5);
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    font-family: var(--sl-font-mono);
+    font-size: 0.85rem;
+  }
+
+  .prov-field input:focus,
+  .prov-token-row input:focus {
+    outline: 2px solid var(--sl-color-accent);
+    outline-offset: 1px;
+  }
+
+  .prov-btn {
+    padding: 0.58rem 1.05rem;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    border: 1px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .prov-btn-primary {
+    background: var(--sl-color-accent);
+    color: #fff;
+  }
+
+  .prov-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+
+  .prov-btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .prov-btn-secondary {
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-accent-high);
+    border-color: var(--sl-color-accent);
+  }
+
+  .prov-btn-ghost {
+    background: transparent;
+    color: var(--sl-color-gray-2);
+    border-color: var(--sl-color-gray-5);
+  }
+
+  .prov-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+  }
+
+  .prov-quick,
+  .prov-toolbar-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .prov-muted {
+    color: var(--sl-color-gray-3);
+  }
+
+  .prov-chip {
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+    color: var(--sl-color-gray-2);
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+
+  .prov-chip:hover {
+    border-color: var(--sl-color-accent);
+    color: var(--sl-color-accent-high);
+  }
+
+  .prov-link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--sl-color-text-accent);
+    font-size: 0.8rem;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .prov-rate {
+    font-family: var(--sl-font-mono);
+    font-size: 0.74rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-3);
+  }
+
+  .prov-token-panel {
+    padding: 0.9rem 1rem;
+    border-radius: 10px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .prov-token-panel[hidden],
+  .prov-status[hidden],
+  .prov-results[hidden] {
+    display: none;
+  }
+
+  .prov-token-note {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--sl-color-gray-2);
+  }
+
+  .prov-token-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .prov-token-row input {
+    flex: 1 1 240px;
+  }
+
+  .prov-token-status {
+    font-family: var(--sl-font-mono);
+    font-size: 0.76rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  .prov-status {
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+    font-size: 0.88rem;
+  }
+
+  .prov-status.is-error {
+    border-color: #ef4444;
+    color: #fca5a5;
+  }
+
+  :root[data-theme='light'] .prov-status.is-error {
+    color: #b91c1c;
+  }
+
+  .prov-results {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  :global(.prov-card) {
+    padding: 1rem 1.15rem;
+    border-radius: 12px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+  }
+
+  :global(.prov-profile) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  :global(.prov-profile-left) {
+    display: flex;
+    gap: 0.9rem;
+    align-items: flex-start;
+    min-width: 0;
+    flex: 1 1 260px;
+  }
+
+  :global(.prov-avatar) {
+    width: 56px;
+    height: 56px;
+    border-radius: 999px;
+    border: 1px solid var(--sl-color-hairline);
+    flex-shrink: 0;
+  }
+
+  :global(.prov-profile-name) {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--sl-color-white);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  :global(.prov-mode-badge) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.68rem;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    border: 1px solid var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-accent-high);
+  }
+
+  :global(.prov-bio) {
+    margin: 0.3rem 0 0 0;
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-2);
+  }
+
+  :global(.prov-meta) {
+    margin-top: 0.45rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.76rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  :global(.prov-section-title) {
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--sl-color-gray-3);
+    margin: 0 0 0.65rem 0;
+  }
+
+  :global(.prov-signals) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  :global(.prov-signal) {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 9px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg);
+    font-size: 0.84rem;
+  }
+
+  :global(.prov-signal.level-positive) {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.07);
+  }
+
+  :global(.prov-signal.level-caution) {
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.08);
+  }
+
+  :global(.prov-signal-label) {
+    font-family: var(--sl-font-mono);
+    font-weight: 700;
+    font-size: 0.82rem;
+    color: var(--sl-color-white);
+  }
+
+  :global(.prov-signal-detail) {
+    margin-top: 0.18rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.82rem;
+  }
+
+  :global(.prov-signal-link) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    color: var(--sl-color-text-accent);
+  }
+
+  :global(.prov-bar) {
+    height: 11px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--sl-color-bg);
+    border: 1px solid var(--sl-color-hairline);
+    display: flex;
+  }
+
+  :global(.prov-bar-merged) {
+    background: #10b981;
+  }
+
+  :global(.prov-bar-open) {
+    background: #06b6d4;
+  }
+
+  :global(.prov-bar-closed) {
+    background: #f59e0b;
+  }
+
+  :global(.prov-bar-legend) {
+    margin-top: 0.45rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.78rem;
+  }
+
+  :global(.prov-stats-grid) {
+    margin-top: 0.85rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 0.6rem;
+  }
+
+  :global(.prov-stat) {
+    padding: 0.65rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg);
+  }
+
+  :global(.prov-stat-k) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.7rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  :global(.prov-stat-v) {
+    margin-top: 0.18rem;
+    font-family: var(--sl-font-mono);
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--sl-color-white);
+  }
+
+  :global(.prov-spark) {
+    margin-top: 0.9rem;
+    display: grid;
+    grid-template-columns: repeat(13, 1fr);
+    gap: 4px;
+    align-items: end;
+    height: 58px;
+    padding-top: 0.4rem;
+  }
+
+  :global(.prov-spark-col) {
+    display: flex;
+    flex-direction: column-reverse;
+    height: 100%;
+    background: rgba(148, 163, 184, 0.08);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  :global(.prov-repo-chips) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  :global(.prov-repo-chip) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 7px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg);
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    text-decoration: none;
+    color: var(--sl-color-gray-2);
+  }
+
+  :global(.prov-repo-chip:hover) {
+    border-color: var(--sl-color-accent);
+  }
+
+  :global(.prov-filter-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+
+  :global(.prov-filters) {
+    display: flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  :global(.prov-filter-btn) {
+    padding: 0.2rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg);
+    color: var(--sl-color-gray-3);
+    font-family: var(--sl-font-mono);
+    font-size: 0.73rem;
+    cursor: pointer;
+  }
+
+  :global(.prov-filter-btn.is-active) {
+    border-color: var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-accent-high);
+  }
+
+  :global(.prov-pr-list) {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+
+  :global(.prov-pr-row) {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    background: var(--sl-color-bg);
+    border-bottom: 1px solid var(--sl-color-hairline);
+    text-decoration: none;
+    font-size: 0.82rem;
+    color: var(--sl-color-gray-2);
+  }
+
+  :global(.prov-pr-row:last-child) {
+    border-bottom: none;
+  }
+
+  :global(.prov-pr-row:hover) {
+    background: var(--sl-color-bg-nav);
+  }
+
+  :global(.prov-pr-main) {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  :global(.prov-pr-state) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.68rem;
+    padding: 0.1rem 0.42rem;
+    border-radius: 999px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+
+  :global(.prov-pr-state.s-merged) {
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+  }
+
+  :global(.prov-pr-state.s-open) {
+    background: rgba(6, 182, 212, 0.18);
+    color: #22d3ee;
+  }
+
+  :global(.prov-pr-state.s-closed) {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fbbf24;
+  }
+
+  :root[data-theme='light'] :global(.prov-pr-state.s-merged) {
+    color: #047857;
+  }
+
+  :root[data-theme='light'] :global(.prov-pr-state.s-open) {
+    color: #0e7490;
+  }
+
+  :root[data-theme='light'] :global(.prov-pr-state.s-closed) {
+    color: #b45309;
+  }
+
+  :global(.prov-pr-repo) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.76rem;
+    color: var(--sl-color-gray-3);
+    flex-shrink: 0;
+  }
+
+  :global(.prov-pr-title) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.prov-pr-right) {
+    font-family: var(--sl-font-mono);
+    font-size: 0.74rem;
+    color: var(--sl-color-gray-3);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .prov-bookmarklet-box {
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-bg-nav);
+    font-size: 0.84rem;
+  }
+
+  .prov-bookmarklet-box summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--sl-color-white);
+  }
+
+  .prov-bookmarklet-link {
+    display: inline-block;
+    margin-top: 0.4rem;
+    padding: 0.38rem 0.75rem;
+    border-radius: 7px;
+    border: 1px solid var(--sl-color-accent);
+    background: var(--sl-color-accent-low);
+    color: var(--sl-color-accent-high);
+    font-family: var(--sl-font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+</style>
+
+<script>
+  const TOKEN_KEY = 'aprocalypse_prov_gh_token';
+
+  interface PrSample {
+    repo_full_name: string;
+    number: number;
+    title: string;
+    state: 'open' | 'merged' | 'closed';
+    merged: boolean;
+    created_at: string;
+    closed_at: string | null;
+    comments: number;
+    author_replied?: boolean;
+    primary_language?: string | null;
+    topics?: string[];
+    html_url: string;
+  }
+
+  interface Signal {
+    code: string;
+    label: string;
+    level: 'positive' | 'neutral' | 'caution';
+    detail: string;
+    url?: string;
+  }
+
+  interface ProvenanceReport {
+    login: string;
+    display_name: string | null;
+    avatar_url: string | null;
+    html_url: string;
+    bio: string | null;
+    company: string | null;
+    blog: string | null;
+    public_repos: number | null;
+    followers: number | null;
+    orgs: string[];
+    account_age_days: number | null;
+    target_repo: string | null;
+    repo_merged_prs: number;
+    repo_closed_unmerged_prs: number;
+    org_merged_prs: number;
+    prs_7d: number;
+    prs_30d: number;
+    prs_90d: number;
+    distinct_repos_7d: number;
+    distinct_repos_30d: number;
+    distinct_repos_90d: number;
+    merged_90d: number;
+    open_90d: number;
+    closed_unmerged_90d: number;
+    cross_repo_merge_rate: number | null;
+    median_close_hours_unmerged: number | null;
+    burst_repos_24h: number;
+    discussion_rate: number | null;
+    author_reply_rate: number | null;
+    top_languages: string[];
+    mode: 'anonymous-rest' | 'token-graphql';
+    samples: PrSample[];
+    signals: Signal[];
+  }
+
+  const formEl = document.getElementById('prov-form') as HTMLFormElement;
+  const userInput = document.getElementById('prov-user') as HTMLInputElement;
+  const repoInput = document.getElementById('prov-repo') as HTMLInputElement;
+  const submitBtn = document.getElementById('prov-submit') as HTMLButtonElement;
+  const statusEl = document.getElementById('prov-status') as HTMLDivElement;
+  const resultsEl = document.getElementById('prov-results') as HTMLDivElement;
+  const rateEl = document.getElementById('prov-rate') as HTMLSpanElement;
+  const tokenToggle = document.getElementById('prov-token-toggle') as HTMLButtonElement;
+  const tokenPanel = document.getElementById('prov-token-panel') as HTMLDivElement;
+  const tokenInput = document.getElementById('prov-token-input') as HTMLInputElement;
+  const tokenSave = document.getElementById('prov-token-save') as HTMLButtonElement;
+  const tokenClear = document.getElementById('prov-token-clear') as HTMLButtonElement;
+  const tokenStatus = document.getElementById('prov-token-status') as HTMLDivElement;
+  const bookmarkletEl = document.getElementById('prov-bookmarklet') as HTMLAnchorElement;
+
+  let currentReport: ProvenanceReport | null = null;
+  let prFilter: 'all' | 'merged' | 'open' | 'closed' = 'all';
+
+  function esc(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeUrl(raw: string | null | undefined): string | null {
+    if (!raw) return null;
+    try {
+      const u = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getSavedToken(): string {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function refreshTokenUi() {
+    const tok = getSavedToken();
+    if (tok) {
+      tokenStatus.textContent = 'Token saved in this browser (GraphQL deep mode enabled).';
+      tokenToggle.textContent = 'GitHub token active (GraphQL mode)';
+    } else {
+      tokenStatus.textContent = 'No token saved (using anonymous REST mode).';
+      tokenToggle.textContent = 'Optional GitHub token (GraphQL + 5,000 req/hr)';
+    }
+  }
+
+  function setStatus(msg: string | null, isError = false) {
+    if (!msg) {
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+      statusEl.classList.remove('is-error');
+      return;
+    }
+    statusEl.hidden = false;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('is-error', isError);
+  }
+
+  function updateRateLimit(headers: Headers, label: string) {
+    const rem = headers.get('x-ratelimit-remaining');
+    const lim = headers.get('x-ratelimit-limit');
+    if (rem && lim) {
+      rateEl.hidden = false;
+      rateEl.textContent = `${label} quota: ${rem}/${lim}`;
+    }
+  }
+
+  function parseRepoInput(raw: string): { owner: string; name: string; full: string } | null {
+    const cleaned = raw
+      .trim()
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/^\/+|\/+$/g, '');
+    const parts = cleaned.split('/');
+    if (parts.length >= 2 && parts[0] && parts[1]) {
+      return { owner: parts[0], name: parts[1], full: `${parts[0]}/${parts[1]}` };
+    }
+    return null;
+  }
+
+  function buildReport(
+    base: Omit<
+      ProvenanceReport,
+      | 'prs_7d'
+      | 'prs_30d'
+      | 'prs_90d'
+      | 'distinct_repos_7d'
+      | 'distinct_repos_30d'
+      | 'distinct_repos_90d'
+      | 'merged_90d'
+      | 'open_90d'
+      | 'closed_unmerged_90d'
+      | 'cross_repo_merge_rate'
+      | 'median_close_hours_unmerged'
+      | 'burst_repos_24h'
+      | 'discussion_rate'
+      | 'author_reply_rate'
+      | 'top_languages'
+      | 'signals'
+    >
+  ): ProvenanceReport {
+    const nowMs = Date.now();
+    const dayMs = 86_400_000;
+    const cutoff7 = nowMs - 7 * dayMs;
+    const cutoff30 = nowMs - 30 * dayMs;
+    const cutoff90 = nowMs - 90 * dayMs;
+
+    const samples = [...base.samples].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    let prs7 = 0;
+    let prs30 = 0;
+    let prs90 = 0;
+    const repos7 = new Set<string>();
+    const repos30 = new Set<string>();
+    const repos90 = new Set<string>();
+    let merged90 = 0;
+    let open90 = 0;
+    let closed90 = 0;
+    const unmergedCloseHours: number[] = [];
+    let commented90 = 0;
+    let repliedTracked = 0;
+    let repliedCount = 0;
+    const langCounts = new Map<string, number>();
+    const events30: { t: number; repo: string }[] = [];
+
+    for (const s of samples) {
+      const t = Date.parse(s.created_at);
+      if (Number.isNaN(t)) continue;
+      const rk = s.repo_full_name.toLowerCase();
+      if (s.primary_language) {
+        langCounts.set(s.primary_language, (langCounts.get(s.primary_language) || 0) + 1);
+      }
+      if (t >= cutoff7) {
+        prs7++;
+        if (rk) repos7.add(rk);
+      }
+      if (t >= cutoff30) {
+        prs30++;
+        if (rk) {
+          repos30.add(rk);
+          events30.push({ t, repo: rk });
+        }
+      }
+      if (t >= cutoff90) {
+        prs90++;
+        if (rk) repos90.add(rk);
+        if (s.comments > 0) commented90++;
+        if (typeof s.author_replied === 'boolean' && s.comments > 0) {
+          repliedTracked++;
+          if (s.author_replied) repliedCount++;
+        }
+        if (s.merged || s.state === 'merged') {
+          merged90++;
+        } else if (s.state === 'closed') {
+          closed90++;
+          if (s.closed_at) {
+            const ct = Date.parse(s.closed_at);
+            if (!Number.isNaN(ct) && ct >= t) {
+              unmergedCloseHours.push((ct - t) / 3_600_000);
+            }
+          }
+        } else {
+          open90++;
+        }
+      }
+    }
+
+    events30.sort((a, b) => a.t - b.t);
+    let burst24 = 0;
+    for (let i = 0; i < events30.length; i++) {
+      const end = events30[i].t + dayMs;
+      const distinct = new Set<string>();
+      for (let j = i; j < events30.length && events30[j].t <= end; j++) {
+        distinct.add(events30[j].repo);
+      }
+      if (distinct.size > burst24) burst24 = distinct.size;
+    }
+
+    const resolved90 = merged90 + closed90;
+    const mergeRate = resolved90 > 0 ? merged90 / resolved90 : null;
+    let medianClose: number | null = null;
+    if (unmergedCloseHours.length > 0) {
+      unmergedCloseHours.sort((a, b) => a - b);
+      const mid = Math.floor(unmergedCloseHours.length / 2);
+      const med =
+        unmergedCloseHours.length % 2 === 0
+          ? (unmergedCloseHours[mid - 1] + unmergedCloseHours[mid]) / 2
+          : unmergedCloseHours[mid];
+      medianClose = Math.round(med * 10) / 10;
+    }
+
+    const discussionRate = prs90 > 0 ? commented90 / prs90 : null;
+    const authorReplyRate = repliedTracked >= 3 ? repliedCount / repliedTracked : null;
+    const topLanguages = Array.from(langCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([lang]) => lang);
+
+    const signals: Signal[] = [];
+    const authorPrsUrl = `https://github.com/pulls?q=is%3Apr+author%3A${encodeURIComponent(base.login)}`;
+
+    if (base.target_repo) {
+      const repoEnc = base.target_repo;
+      if (base.repo_merged_prs >= 1) {
+        signals.push({
+          code: 'RETURNING_CONTRIBUTOR',
+          label:
+            base.repo_merged_prs === 1
+              ? `1 prior merged PR in ${base.target_repo}`
+              : `${base.repo_merged_prs} prior merged PRs in ${base.target_repo}`,
+          level: 'positive',
+          detail: `@${base.login} has ${base.repo_merged_prs} merged PR(s) and ${base.repo_closed_unmerged_prs} closed-unmerged PR(s) in ${base.target_repo}.`,
+          url: `https://github.com/${repoEnc}/pulls?q=is%3Apr+author%3A${encodeURIComponent(base.login)}`,
+        });
+      } else {
+        signals.push({
+          code: 'FIRST_TIME_CONTRIBUTOR',
+          label: `First-time contributor to ${base.target_repo}`,
+          level: 'neutral',
+          detail:
+            'No prior merged PRs in this repository. Treat warmly—many scientific OSS fixes come from domain researchers opening their first PR.',
+        });
+      }
+
+      if (base.org_merged_prs >= 1 && base.repo_merged_prs === 0) {
+        const org = base.target_repo.split('/')[0];
+        signals.push({
+          code: 'ORG_CONTRIBUTOR',
+          label: `${base.org_merged_prs} merged in ${org}`,
+          level: 'positive',
+          detail: `@${base.login} has ${base.org_merged_prs} merged PR(s) in other ${org} repositories.`,
+          url: `https://github.com/pulls?q=org%3A${encodeURIComponent(org)}+is%3Apr+is%3Amerged+author%3A${encodeURIComponent(base.login)}`,
+        });
+      }
+
+      if (base.repo_closed_unmerged_prs >= 3 && base.repo_merged_prs === 0) {
+        signals.push({
+          code: 'REPEATED_UNMERGED_IN_REPO',
+          label: `${base.repo_closed_unmerged_prs} unmerged in ${base.target_repo}`,
+          level: 'caution',
+          detail: `@${base.login} has ${base.repo_closed_unmerged_prs} prior closed-unmerged PR(s) and 0 merged PRs in ${base.target_repo}.`,
+          url: `https://github.com/${repoEnc}/pulls?q=is%3Apr+is%3Aunmerged+is%3Aclosed+author%3A${encodeURIComponent(base.login)}`,
+        });
+      }
+    }
+
+    if (mergeRate !== null && resolved90 >= 5) {
+      const pct = Math.round(mergeRate * 100);
+      if (mergeRate >= 0.6) {
+        signals.push({
+          code: 'STRONG_TRACK_RECORD',
+          label: `${pct}% merge rate (${merged90} merged / 90d)`,
+          level: 'positive',
+          detail: `Across public repositories in the last 90 days: ${merged90} merged, ${closed90} closed unmerged (${pct}%).`,
+          url: authorPrsUrl,
+        });
+      } else if (mergeRate < 0.25) {
+        signals.push({
+          code: 'LOW_CROSS_REPO_MERGE_RATE',
+          label: `${pct}% merge rate (${merged90}/${resolved90} merged)`,
+          level: 'caution',
+          detail: `In the last 90 days across public repos: ${merged90} merged vs ${closed90} closed unmerged (${pct}%). Consider asking for verification evidence or a brief explanation.`,
+          url: authorPrsUrl,
+        });
+      }
+    }
+
+    if ((prs7 >= 6 && repos7.size >= 5) || repos30.size >= 10) {
+      signals.push({
+        code: 'REPO_SPRAY_PATTERN',
+        label:
+          repos7.size >= 5
+            ? `${prs7} PRs across ${repos7.size} repos / 7d`
+            : `${repos30.size} distinct repos / 30d`,
+        level: 'caution',
+        detail: `Broad multi-repository PR dispersion: ${prs7} PRs across ${repos7.size} distinct repo(s) in 7 days (${repos30.size} distinct repos in 30 days).`,
+        url: authorPrsUrl,
+      });
+    } else if (prs7 >= 8 && repos7.size > 0 && repos7.size <= 2) {
+      signals.push({
+        code: 'HIGH_VELOCITY_FOCUSED',
+        label: `${prs7} PRs in ${repos7.size} repo(s) / 7d`,
+        level: 'neutral',
+        detail: `High recent PR velocity (${prs7} PRs in 7 days) concentrated in ${repos7.size} repository(ies)—looks like focused sprint work rather than cross-repo spraying.`,
+        url: authorPrsUrl,
+      });
+    }
+
+    if (burst24 >= 5) {
+      signals.push({
+        code: 'BURST_SUBMISSIONS',
+        label: `${burst24} repos in 24h`,
+        level: 'caution',
+        detail: `Opened PRs across ${burst24} distinct repositories within a single 24-hour window in the last 30 days.`,
+        url: authorPrsUrl,
+      });
+    }
+
+    if (closed90 >= 4 && medianClose !== null && medianClose <= 6.0) {
+      signals.push({
+        code: 'FAST_UNMERGED_CLOSES',
+        label: `Median ${medianClose.toFixed(1)}h to unmerged close`,
+        level: 'caution',
+        detail: `${closed90} recent PR(s) were closed without merge with a median lifespan of ${medianClose.toFixed(1)} hour(s).`,
+        url: authorPrsUrl,
+      });
+    }
+
+    if (authorReplyRate !== null) {
+      const pct = Math.round(authorReplyRate * 100);
+      if (authorReplyRate >= 0.6) {
+        signals.push({
+          code: 'AUTHOR_ENGAGES_IN_REVIEWS',
+          label: `Replied on ${pct}% of discussed PRs`,
+          level: 'positive',
+          detail: `Author actively replied in comments on ${pct}% of their recent discussed PRs.`,
+          url: authorPrsUrl,
+        });
+      } else if (authorReplyRate <= 0.15) {
+        signals.push({
+          code: 'LOW_REVIEW_ENGAGEMENT',
+          label: `Replied on ${pct}% of discussed PRs`,
+          level: 'caution',
+          detail: `Author rarely replied to comments on their recent discussed PRs (${pct}%).`,
+          url: authorPrsUrl,
+        });
+      }
+    }
+
+    if (base.account_age_days !== null && base.account_age_days < 30) {
+      signals.push({
+        code: 'NEW_GITHUB_ACCOUNT',
+        label: `Account age ${base.account_age_days}d`,
+        level: 'neutral',
+        detail: `GitHub account was created ${base.account_age_days} day(s) ago. New accounts are common for students and first-time open-source contributors.`,
+        url: base.html_url,
+      });
+    }
+
+    if (
+      base.public_repos !== null &&
+      base.public_repos >= 10 &&
+      signals.every((s) => s.level !== 'caution')
+    ) {
+      signals.push({
+        code: 'ACTIVE_MAINTAINER',
+        label: `${base.public_repos} public repos`,
+        level: 'positive',
+        detail: `@${base.login} maintains ${base.public_repos} public GitHub repositories.`,
+        url: base.html_url,
+      });
+    }
+
+    return {
+      ...base,
+      samples,
+      prs_7d: prs7,
+      prs_30d: prs30,
+      prs_90d: prs90,
+      distinct_repos_7d: repos7.size,
+      distinct_repos_30d: repos30.size,
+      distinct_repos_90d: repos90.size,
+      merged_90d: merged90,
+      open_90d: open90,
+      closed_unmerged_90d: closed90,
+      cross_repo_merge_rate: mergeRate,
+      median_close_hours_unmerged: medianClose,
+      burst_repos_24h: burst24,
+      discussion_rate: discussionRate,
+      author_reply_rate: authorReplyRate,
+      top_languages: topLanguages,
+      signals,
+    };
+  }
+
+  async function fetchViaRest(
+    login: string,
+    target: { owner: string; name: string; full: string } | null
+  ): Promise<ProvenanceReport> {
+    const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
+    const userUrl = `https://api.github.com/users/${encodeURIComponent(login)}`;
+    const prsUrl = `https://api.github.com/search/issues?q=is:pr+author:${encodeURIComponent(login)}&sort=created&order=desc&per_page=50`;
+
+    const reqs: Promise<Response>[] = [fetch(userUrl, { headers }), fetch(prsUrl, { headers })];
+    if (target) {
+      const repoQ = `https://api.github.com/search/issues?q=repo:${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}+is:pr+author:${encodeURIComponent(login)}&per_page=30`;
+      reqs.push(fetch(repoQ, { headers }));
+    }
+
+    const [uRes, sRes, rRes] = await Promise.all(reqs);
+    updateRateLimit(sRes.headers, 'Search API');
+
+    if (uRes.status === 404) {
+      throw new Error(`GitHub user "@${login}" was not found (HTTP 404).`);
+    }
+    if (uRes.status === 403 || uRes.status === 429 || sRes.status === 403 || sRes.status === 429) {
+      throw new Error(
+        'GitHub anonymous API rate limit reached (10 Search req/min per IP). Wait a minute or add an optional read-only GitHub token above.'
+      );
+    }
+    if (!uRes.ok) {
+      throw new Error(`GitHub user lookup failed (HTTP ${uRes.status}).`);
+    }
+
+    const uData = await uRes.json();
+    const sData = sRes.ok ? await sRes.json() : { items: [] };
+    const items: any[] = Array.isArray(sData.items) ? sData.items : [];
+
+    const samples: PrSample[] = items.map((it) => {
+      const repoUrl: string = it.repository_url || '';
+      const repoFull = repoUrl.split('/repos/')[1]?.replace(/^\/+|\/+$/g, '') || '';
+      const merged = Boolean(it.pull_request?.merged_at);
+      return {
+        repo_full_name: repoFull,
+        number: Number(it.number || 0),
+        title: String(it.title || ''),
+        state: merged ? 'merged' : it.state === 'closed' ? 'closed' : 'open',
+        merged,
+        created_at: String(it.created_at || ''),
+        closed_at: it.closed_at ? String(it.closed_at) : null,
+        comments: Number(it.comments || 0),
+        html_url: String(it.html_url || ''),
+      };
+    });
+
+    let repoMerged = 0;
+    let repoClosed = 0;
+    let orgMerged = 0;
+
+    if (target) {
+      if (rRes && rRes.ok) {
+        const rData = await rRes.json();
+        const rItems: any[] = Array.isArray(rData.items) ? rData.items : [];
+        for (const it of rItems) {
+          if (it.pull_request?.merged_at) repoMerged++;
+          else if (it.state === 'closed') repoClosed++;
+        }
+      } else {
+        for (const s of samples) {
+          if (s.repo_full_name.toLowerCase() === target.full.toLowerCase()) {
+            if (s.merged) repoMerged++;
+            else if (s.state === 'closed') repoClosed++;
+          }
+        }
+      }
+      const orgPrefix = `${target.owner.toLowerCase()}/`;
+      const fullLower = target.full.toLowerCase();
+      orgMerged = samples.filter((s) => {
+        const r = s.repo_full_name.toLowerCase();
+        return r.startsWith(orgPrefix) && r !== fullLower && s.merged;
+      }).length;
+    }
+
+    const createdMs = Date.parse(uData.created_at || '');
+    const ageDays = Number.isNaN(createdMs)
+      ? null
+      : Math.max(0, Math.floor((Date.now() - createdMs) / 86_400_000));
+
+    return buildReport({
+      login: String(uData.login || login),
+      display_name: uData.name || null,
+      avatar_url: uData.avatar_url || null,
+      html_url: uData.html_url || `https://github.com/${login}`,
+      bio: uData.bio || null,
+      company: uData.company || null,
+      blog: uData.blog || null,
+      public_repos: typeof uData.public_repos === 'number' ? uData.public_repos : null,
+      followers: typeof uData.followers === 'number' ? uData.followers : null,
+      orgs: [],
+      account_age_days: ageDays,
+      target_repo: target ? target.full : null,
+      repo_merged_prs: repoMerged,
+      repo_closed_unmerged_prs: repoClosed,
+      org_merged_prs: orgMerged,
+      mode: 'anonymous-rest',
+      samples,
+    });
+  }
+
+  async function fetchViaGraphQL(
+    login: string,
+    target: { owner: string; name: string; full: string } | null,
+    token: string
+  ): Promise<ProvenanceReport> {
+    const query = `
+      query($login: String!) {
+        user(login: $login) {
+          login
+          name
+          avatarUrl
+          url
+          bio
+          company
+          websiteUrl
+          createdAt
+          followers { totalCount }
+          repositories(privacy: PUBLIC) { totalCount }
+          organizations(first: 8) { nodes { login } }
+          pullRequests(first: 50, orderBy: { field: CREATED_AT, direction: DESC }) {
+            nodes {
+              number
+              title
+              state
+              merged
+              createdAt
+              closedAt
+              url
+              repository {
+                nameWithOwner
+                primaryLanguage { name }
+                repositoryTopics(first: 5) { nodes { topic { name } } }
+              }
+              comments(first: 15) {
+                totalCount
+                nodes { author { login } }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    const res = await fetch('https://api.github.com/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ query, variables: { login } }),
+    });
+    updateRateLimit(res.headers, 'GraphQL');
+
+    if (res.status === 401) {
+      throw new Error('Saved GitHub token was rejected (HTTP 401). Update or clear it above.');
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub GraphQL query failed (HTTP ${res.status}).`);
+    }
+    const payload = await res.json();
+    if (payload.errors?.length && !payload.data?.user) {
+      throw new Error(payload.errors[0].message || `GitHub user "@${login}" not found.`);
+    }
+    const u = payload.data?.user;
+    if (!u) {
+      throw new Error(`GitHub user "@${login}" not found.`);
+    }
+
+    const loginLower = String(u.login || login).toLowerCase();
+    const prNodes: any[] = u.pullRequests?.nodes || [];
+    const samples: PrSample[] = prNodes.map((n) => {
+      const merged = Boolean(n.merged);
+      const commentNodes: any[] = n.comments?.nodes || [];
+      const authorReplied = commentNodes.some(
+        (c) => String(c.author?.login || '').toLowerCase() === loginLower
+      );
+      return {
+        repo_full_name: String(n.repository?.nameWithOwner || ''),
+        number: Number(n.number || 0),
+        title: String(n.title || ''),
+        state: merged ? 'merged' : n.state === 'CLOSED' ? 'closed' : 'open',
+        merged,
+        created_at: String(n.createdAt || ''),
+        closed_at: n.closedAt ? String(n.closedAt) : null,
+        comments: Number(n.comments?.totalCount || 0),
+        author_replied: authorReplied,
+        primary_language: n.repository?.primaryLanguage?.name || null,
+        topics: (n.repository?.repositoryTopics?.nodes || [])
+          .map((t: any) => t?.topic?.name)
+          .filter(Boolean),
+        html_url: String(n.url || ''),
+      };
+    });
+
+    let repoMerged = 0;
+    let repoClosed = 0;
+    let orgMerged = 0;
+
+    if (target) {
+      const repoQ = `https://api.github.com/search/issues?q=repo:${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}+is:pr+author:${encodeURIComponent(login)}&per_page=30`;
+      const rRes = await fetch(repoQ, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (rRes.ok) {
+        const rData = await rRes.json();
+        const rItems: any[] = Array.isArray(rData.items) ? rData.items : [];
+        for (const it of rItems) {
+          if (it.pull_request?.merged_at) repoMerged++;
+          else if (it.state === 'closed') repoClosed++;
+        }
+      }
+      const orgPrefix = `${target.owner.toLowerCase()}/`;
+      const fullLower = target.full.toLowerCase();
+      orgMerged = samples.filter((s) => {
+        const r = s.repo_full_name.toLowerCase();
+        return r.startsWith(orgPrefix) && r !== fullLower && s.merged;
+      }).length;
+    }
+
+    const createdMs = Date.parse(u.createdAt || '');
+    const ageDays = Number.isNaN(createdMs)
+      ? null
+      : Math.max(0, Math.floor((Date.now() - createdMs) / 86_400_000));
+
+    return buildReport({
+      login: String(u.login || login),
+      display_name: u.name || null,
+      avatar_url: u.avatarUrl || null,
+      html_url: u.url || `https://github.com/${login}`,
+      bio: u.bio || null,
+      company: u.company || null,
+      blog: u.websiteUrl || null,
+      public_repos: typeof u.repositories?.totalCount === 'number' ? u.repositories.totalCount : null,
+      followers: typeof u.followers?.totalCount === 'number' ? u.followers.totalCount : null,
+      orgs: (u.organizations?.nodes || []).map((o: any) => String(o.login)).filter(Boolean),
+      account_age_days: ageDays,
+      target_repo: target ? target.full : null,
+      repo_merged_prs: repoMerged,
+      repo_closed_unmerged_prs: repoClosed,
+      org_merged_prs: orgMerged,
+      mode: 'token-graphql',
+      samples,
+    });
+  }
+
+  function renderWeeklySpark(samples: PrSample[]): string {
+    const nowMs = Date.now();
+    const weekMs = 7 * 86_400_000;
+    const buckets = Array.from({ length: 13 }, () => ({ merged: 0, open: 0, closed: 0 }));
+
+    for (const s of samples) {
+      const t = Date.parse(s.created_at);
+      if (Number.isNaN(t)) continue;
+      const weeksAgo = Math.floor((nowMs - t) / weekMs);
+      if (weeksAgo < 0 || weeksAgo >= 13) continue;
+      const idx = 12 - weeksAgo;
+      if (s.merged || s.state === 'merged') buckets[idx].merged++;
+      else if (s.state === 'closed') buckets[idx].closed++;
+      else buckets[idx].open++;
+    }
+
+    const maxCount = Math.max(1, ...buckets.map((b) => b.merged + b.open + b.closed));
+    const cols = buckets
+      .map((b, i) => {
+        const total = b.merged + b.open + b.closed;
+        const weeksAgo = 12 - i;
+        const title =
+          weeksAgo === 0
+            ? `This week: ${b.merged} merged, ${b.open} open, ${b.closed} closed`
+            : `${weeksAgo}w ago: ${b.merged} merged, ${b.open} open, ${b.closed} closed`;
+        const mh = (b.merged / maxCount) * 100;
+        const oh = (b.open / maxCount) * 100;
+        const ch = (b.closed / maxCount) * 100;
+        return `<div class="prov-spark-col" title="${esc(title)}">${
+          total === 0
+            ? ''
+            : `<div class="prov-bar-merged" style="height:${mh}%"></div><div class="prov-bar-open" style="height:${oh}%"></div><div class="prov-bar-closed" style="height:${ch}%"></div>`
+        }</div>`;
+      })
+      .join('');
+
+    return `<div class="prov-spark" aria-label="Weekly PR activity over the last 13 weeks">${cols}</div>`;
+  }
+
+  function renderReport(report: ProvenanceReport) {
+    currentReport = report;
+    resultsEl.hidden = false;
+
+    const total90 = report.merged_90d + report.open_90d + report.closed_unmerged_90d;
+    const blogHref = safeUrl(report.blog);
+
+    const repoMap = new Map<string, { merged: number; open: number; closed: number; total: number }>();
+    for (const s of report.samples) {
+      if (!s.repo_full_name) continue;
+      const cur = repoMap.get(s.repo_full_name) || { merged: 0, open: 0, closed: 0, total: 0 };
+      if (s.merged || s.state === 'merged') cur.merged++;
+      else if (s.state === 'closed') cur.closed++;
+      else cur.open++;
+      cur.total++;
+      repoMap.set(s.repo_full_name, cur);
+    }
+    const repoEntries = Array.from(repoMap.entries()).sort((a, b) => b[1].total - a[1].total);
+
+    const filteredSamples = report.samples.filter((s) => {
+      if (prFilter === 'all') return true;
+      return s.state === prFilter;
+    });
+
+    const signalsHtml =
+      report.signals.length === 0
+        ? `<p class="prov-muted" style="margin:0;font-size:0.85rem;">No notable provenance signals triggered in the recent public window.</p>`
+        : `<div class="prov-signals">${report.signals
+            .map(
+              (sig) => `
+          <div class="prov-signal level-${esc(sig.level)}">
+            <div>
+              <div class="prov-signal-label">${esc(sig.label)}</div>
+              <div class="prov-signal-detail">${esc(sig.detail)}</div>
+            </div>
+            ${
+              sig.url
+                ? `<a class="prov-signal-link" href="${esc(sig.url)}" target="_blank" rel="noreferrer">Verify ↗</a>`
+                : ''
+            }
+          </div>`
+            )
+            .join('')}</div>`;
+
+    const outcomeBarHtml =
+      total90 > 0
+        ? `
+      <div class="prov-bar">
+        ${report.merged_90d > 0 ? `<div class="prov-bar-merged" style="width:${(report.merged_90d / total90) * 100}%"></div>` : ''}
+        ${report.open_90d > 0 ? `<div class="prov-bar-open" style="width:${(report.open_90d / total90) * 100}%"></div>` : ''}
+        ${report.closed_unmerged_90d > 0 ? `<div class="prov-bar-closed" style="width:${(report.closed_unmerged_90d / total90) * 100}%"></div>` : ''}
+      </div>
+      <div class="prov-bar-legend">
+        <span style="color:#10b981;">${report.merged_90d} merged</span>
+        <span style="color:#06b6d4;">${report.open_90d} open</span>
+        <span style="color:#f59e0b;">${report.closed_unmerged_90d} closed unmerged</span>
+        ${
+          report.cross_repo_merge_rate !== null
+            ? `<span>Merge rate: <strong>${Math.round(report.cross_repo_merge_rate * 100)}%</strong></span>`
+            : ''
+        }
+      </div>`
+        : `<p class="prov-muted" style="margin:0;font-size:0.85rem;">No public pull requests opened in the last 90 days.</p>`;
+
+    resultsEl.innerHTML = `
+      <section class="prov-card">
+        <div class="prov-profile">
+          <div class="prov-profile-left">
+            ${report.avatar_url ? `<img class="prov-avatar" src="${esc(report.avatar_url)}" alt="${esc(report.login)}" />` : ''}
+            <div>
+              <div class="prov-profile-name">
+                <span>${esc(report.display_name || `@${report.login}`)}</span>
+                <a href="${esc(report.html_url)}" target="_blank" rel="noreferrer" style="font-family:var(--sl-font-mono);font-size:0.85rem;">@${esc(report.login)} ↗</a>
+                <span class="prov-mode-badge">${report.mode === 'token-graphql' ? 'GraphQL Deep Mode' : 'Anonymous REST'}</span>
+              </div>
+              ${report.bio ? `<p class="prov-bio">${esc(report.bio)}</p>` : ''}
+              <div class="prov-meta">
+                ${report.account_age_days !== null ? `<span>Account age: ${report.account_age_days}d</span>` : ''}
+                ${report.public_repos !== null ? `<span>${report.public_repos} public repos</span>` : ''}
+                ${report.company ? `<span>${esc(report.company)}</span>` : ''}
+                ${blogHref ? `<a href="${esc(blogHref)}" target="_blank" rel="noreferrer">${esc(report.blog || '')}</a>` : ''}
+                ${report.orgs.length > 0 ? `<span>Orgs: ${report.orgs.map(esc).join(', ')}</span>` : ''}
+                ${report.top_languages.length > 0 ? `<span>Languages: ${report.top_languages.map(esc).join(', ')}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="prov-btn prov-btn-ghost" id="prov-copy-link">Copy lookup URL</button>
+        </div>
+      </section>
+
+      <section class="prov-card">
+        <h3 class="prov-section-title">Observable Signals (${report.signals.length})</h3>
+        ${signalsHtml}
+      </section>
+
+      <section class="prov-card">
+        <h3 class="prov-section-title">90-Day Public PR Outcomes &amp; Dispersion (last ${report.samples.length} public PRs sampled)</h3>
+        ${outcomeBarHtml}
+        ${renderWeeklySpark(report.samples)}
+        <div class="prov-stats-grid">
+          <div class="prov-stat">
+            <div class="prov-stat-k">7d PRs / Distinct Repos</div>
+            <div class="prov-stat-v">${report.prs_7d} / ${report.distinct_repos_7d}</div>
+          </div>
+          <div class="prov-stat">
+            <div class="prov-stat-k">30d Distinct Repos</div>
+            <div class="prov-stat-v">${report.distinct_repos_30d}</div>
+          </div>
+          <div class="prov-stat">
+            <div class="prov-stat-k">Max 24h Repo Burst</div>
+            <div class="prov-stat-v">${report.burst_repos_24h}</div>
+          </div>
+          <div class="prov-stat">
+            <div class="prov-stat-k">Median Unmerged Life</div>
+            <div class="prov-stat-v">${report.median_close_hours_unmerged !== null ? `${report.median_close_hours_unmerged.toFixed(1)}h` : '—'}</div>
+          </div>
+          ${
+            report.author_reply_rate !== null
+              ? `<div class="prov-stat">
+                  <div class="prov-stat-k">Author Review Reply Rate</div>
+                  <div class="prov-stat-v">${Math.round(report.author_reply_rate * 100)}%</div>
+                </div>`
+              : report.discussion_rate !== null
+                ? `<div class="prov-stat">
+                    <div class="prov-stat-k">PRs with Discussion</div>
+                    <div class="prov-stat-v">${Math.round(report.discussion_rate * 100)}%</div>
+                  </div>`
+                : ''
+          }
+        </div>
+      </section>
+
+      ${
+        repoEntries.length > 0
+          ? `<section class="prov-card">
+              <h3 class="prov-section-title">Repositories Touched (${repoEntries.length})</h3>
+              <div class="prov-repo-chips">
+                ${repoEntries
+                  .map(
+                    ([r, c]) => `
+                  <a class="prov-repo-chip" href="https://github.com/${esc(r)}/pulls?q=is%3Apr+author%3A${encodeURIComponent(report.login)}" target="_blank" rel="noreferrer">
+                    <span>${esc(r)}</span>
+                    <span class="prov-muted">(${c.merged}m/${c.open}o/${c.closed}c)</span>
+                  </a>`
+                  )
+                  .join('')}
+              </div>
+            </section>`
+          : ''
+      }
+
+      <section class="prov-card">
+        <div class="prov-filter-row">
+          <h3 class="prov-section-title" style="margin:0;">Recent Public PRs (${filteredSamples.length})</h3>
+          <div class="prov-filters">
+            ${(['all', 'merged', 'open', 'closed'] as const)
+              .map(
+                (f) => `<button type="button" class="prov-filter-btn ${prFilter === f ? 'is-active' : ''}" data-filter="${f}">${
+                  f === 'closed' ? 'Closed unmerged' : f[0].toUpperCase() + f.slice(1)
+                }</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        ${
+          filteredSamples.length === 0
+            ? `<p class="prov-muted" style="margin:0;font-size:0.84rem;">No PRs match this filter in the recent sample.</p>`
+            : `<div class="prov-pr-list">${filteredSamples
+                .slice(0, 30)
+                .map(
+                  (s) => `
+              <a class="prov-pr-row" href="${esc(s.html_url)}" target="_blank" rel="noreferrer">
+                <span class="prov-pr-main">
+                  <span class="prov-pr-state s-${esc(s.state)}">${esc(s.state)}</span>
+                  <span class="prov-pr-repo">${esc(s.repo_full_name)}#${s.number}</span>
+                  <span class="prov-pr-title">${esc(s.title)}</span>
+                </span>
+                <span class="prov-pr-right">${s.comments} cmt · ${esc(s.created_at.slice(0, 10))}</span>
+              </a>`
+                )
+                .join('')}</div>`
+        }
+      </section>
+    `;
+
+    const copyBtn = document.getElementById('prov-copy-link');
+    copyBtn?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy lookup URL';
+        }, 2000);
+      } catch {
+        // ignore clipboard restrictions
+      }
+    });
+
+    resultsEl.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        prFilter = (btn.dataset.filter as typeof prFilter) || 'all';
+        if (currentReport) renderReport(currentReport);
+      });
+    });
+  }
+
+  async function runLookup(rawUser: string, rawRepo: string) {
+    const login = rawUser.trim().replace(/^@/, '');
+    if (!login) return;
+    const target = parseRepoInput(rawRepo);
+
+    // Sync query params into URL without reloading
+    const url = new URL(window.location.href);
+    url.searchParams.set('user', login);
+    if (target) url.searchParams.set('repo', target.full);
+    else url.searchParams.delete('repo');
+    window.history.replaceState({}, '', url.toString());
+
+    prFilter = 'all';
+    submitBtn.disabled = true;
+    resultsEl.hidden = true;
+    setStatus(`Fetching public GitHub provenance for @${login}...`, false);
+
+    try {
+      const token = getSavedToken();
+      const report = token
+        ? await fetchViaGraphQL(login, target, token)
+        : await fetchViaRest(login, target);
+      setStatus(null);
+      renderReport(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lookup failed';
+      setStatus(msg, true);
+    } finally {
+      submitBtn.disabled = false;
+    }
+  }
+
+  // Wire bookmarklet href pointing to the current page origin + path
+  const basePageUrl = `${window.location.origin}${window.location.pathname}`;
+  const bookmarkletCode = `javascript:(function(){var m=location.pathname.match(/^\\/([^/]+\\/[^/]+)\\/pull\\//);var a=document.querySelector('.gh-header-meta .author, a[data-hovercard-type="user"].author');var u=a?a.textContent.trim():prompt('GitHub username to inspect:');if(!u)return;var q='?user='+encodeURIComponent(u)+(m?'&repo='+encodeURIComponent(m[1]):'');window.open(${JSON.stringify(basePageUrl)}+q,'_blank');})();`;
+  bookmarkletEl.href = bookmarkletCode;
+
+  formEl.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void runLookup(userInput.value, repoInput.value);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-example-user]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      userInput.value = btn.dataset.exampleUser || '';
+      repoInput.value = btn.dataset.exampleRepo || '';
+      void runLookup(userInput.value, repoInput.value);
+    });
+  });
+
+  tokenToggle.addEventListener('click', () => {
+    tokenPanel.hidden = !tokenPanel.hidden;
+    if (!tokenPanel.hidden) {
+      tokenInput.value = getSavedToken();
+    }
+  });
+
+  tokenSave.addEventListener('click', () => {
+    const val = tokenInput.value.trim();
+    if (val) localStorage.setItem(TOKEN_KEY, val);
+    else localStorage.removeItem(TOKEN_KEY);
+    refreshTokenUi();
+  });
+
+  tokenClear.addEventListener('click', () => {
+    localStorage.removeItem(TOKEN_KEY);
+    tokenInput.value = '';
+    refreshTokenUi();
+  });
+
+  refreshTokenUi();
+
+  // Auto-run if `?user=...` is present in the URL
+  const params = new URLSearchParams(window.location.search);
+  const initialUser = params.get('user');
+  const initialRepo = params.get('repo') || '';
+  if (initialUser) {
+    userInput.value = initialUser;
+    repoInput.value = initialRepo;
+    void runLookup(initialUser, initialRepo);
+  }
+</script>

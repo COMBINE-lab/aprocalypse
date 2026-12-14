@@ -50,17 +50,53 @@ export interface ProvenanceSignal {
   label: string;
   level: 'positive' | 'neutral' | 'caution';
   detail: string;
+  url?: string | null;
+}
+
+export interface ProvenancePrSample {
+  repo_full_name: string;
+  number: number;
+  title: string;
+  state: 'open' | 'merged' | 'closed' | string;
+  merged: boolean;
+  created_at: string;
+  closed_at?: string | null;
+  comments: number;
+  html_url: string;
 }
 
 export interface AuthorProvenance {
   login: string;
   association: string;
+  avatar_url?: string | null;
+  html_url?: string | null;
+  display_name?: string | null;
+  bio?: string | null;
+  company?: string | null;
+  blog?: string | null;
+  public_repos?: number | null;
+  followers?: number | null;
+  target_repo?: string | null;
   repo_merged_prs: number;
   repo_closed_unmerged_prs: number;
+  org_merged_prs?: number;
   account_age_days: number | null;
   participated_in_linked_issue: boolean;
   recent_cross_repo_prs_7d: number | null;
+  recent_prs_30d?: number | null;
+  recent_prs_90d?: number | null;
+  distinct_repos_7d?: number | null;
+  distinct_repos_30d?: number | null;
+  distinct_repos_90d?: number | null;
+  merged_prs_90d?: number;
+  open_prs_90d?: number;
+  closed_unmerged_prs_90d?: number;
   cross_repo_merge_rate: number | null;
+  median_close_hours_unmerged?: number | null;
+  burst_prs_24h?: number | null;
+  discussion_engagement_rate?: number | null;
+  recent_prs?: ProvenancePrSample[];
+  fetched_at?: string | null;
   signals: ProvenanceSignal[];
 }
 

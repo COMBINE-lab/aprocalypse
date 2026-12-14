@@ -1,0 +1,28 @@
+---
+title: Contributor provenance lookup
+description: Browser-only GitHub contributor context lookup sharing aPRocalypse's non-punitive provenance signals.
+tableOfContents: false
+head:
+  - tag: meta
+    attrs:
+      name: robots
+      content: noindex, nofollow
+---
+
+import ProvenanceLookup from '../../components/ProvenanceLookup.astro';
+
+Drop a GitHub username (and an optional target `owner/repo`) below to inspect public pull request history, repository dispersion, 90-day merge outcomes, and burst patterns directly in your browser.
+
+<ProvenanceLookup />
+
+## How to read these signals
+
+`aPRocalypse` treats contributor provenance as **context, not a gate**:
+
+- **First-time contributors are neutral.** In scientific open-source software, a brand-new account opening its first PR is often a graduate student or researcher fixing a real bug on their own dataset.
+- **Caution flags describe cross-repo behavior.** Patterns such as opening PRs across many unrelated repositories in 24 hours, repeated unmerged closes within a few hours, or a low 90-day merge rate across a large sample are linked directly to the underlying GitHub PRs so you can verify them yourself.
+- **Same signals locally and in the CLI.** Inside the local dashboard, click any PR author handle to open the same provenance drawer, or run:
+
+```bash
+aprocalypse inspect-user <username> --repo owner/name
+```

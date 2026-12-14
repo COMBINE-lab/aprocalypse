@@ -34,6 +34,7 @@ import type {
 } from '../types';
 import { CategoryBadge, CiBadge, GateStatusPill, RiskBar, SeverityPill } from './Badges';
 import { DiffViewer } from './DiffViewer';
+import { ProvenanceDrawer } from './ProvenanceDrawer';
 
 type TabId = 'triage' | 'diff' | 'discussion' | 'gates' | 'reply';
 
@@ -79,6 +80,7 @@ export function PrInspector({
 
   // Merge preflight dropdown
   const [showPreflight, setShowPreflight] = useState(false);
+  const [showProvenance, setShowProvenance] = useState(false);
 
   // Gate creation state
   const [showCustomGate, setShowCustomGate] = useState(false);
@@ -122,6 +124,7 @@ export function PrInspector({
   useEffect(() => {
     setGatesMarkdown(null);
     setShowPreflight(false);
+    setShowProvenance(false);
   }, [prId]);
 
   useEffect(() => {
@@ -408,7 +411,13 @@ export function PrInspector({
               )}
             </div>
             <div className="flex items-center flex-wrap gap-2 text-xs text-slate-400 font-mono">
-              <span>@{pr.author}</span>
+              <button
+                onClick={() => setShowProvenance(true)}
+                title="Open contributor provenance context & public PR history"
+                className="text-cyan-300 hover:text-cyan-200 underline decoration-dotted underline-offset-2 cursor-pointer"
+              >
+                @{pr.author}
+              </button>
               <span>·</span>
               <span>
                 {pr.head_ref} → {pr.base_branch}
@@ -687,15 +696,20 @@ export function PrInspector({
             {pr.author_provenance && pr.author_provenance.signals.length > 0 && (
               <div className="p-3 rounded-lg border border-slate-800 bg-[#111927] flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 inline-flex items-center gap-1.5 mr-1">
+                  <button
+                    onClick={() => setShowProvenance(true)}
+                    className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1.5 mr-1 cursor-pointer"
+                    title="Inspect full contributor provenance breakdown & recent public PRs"
+                  >
                     <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
                     Contributor Context (@{pr.author})
-                  </span>
+                  </button>
                   {pr.author_provenance.signals.map((sig) => (
-                    <span
+                    <button
                       key={sig.code}
+                      onClick={() => setShowProvenance(true)}
                       title={sig.detail}
-                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono border ${
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono border cursor-pointer transition hover:brightness-110 ${
                         sig.level === 'positive'
                           ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                           : sig.level === 'caution'
@@ -704,7 +718,7 @@ export function PrInspector({
                       }`}
                     >
                       {sig.label}
-                    </span>
+                    </button>
                   ))}
                 </div>
                 {pr.synced_labels && pr.synced_labels.length > 0 && (
@@ -1389,6 +1403,28 @@ export function PrInspector({
           </div>
         )}
       </div>
+
+      {showProvenance && (
+        <ProvenanceDrawer
+          initialProvenance={
+            pr.author_provenance || {
+              login: pr.author,
+              association: pr.author_association,
+              repo_merged_prs: pr.author_merged_prs,
+              repo_closed_unmerged_prs: 0,
+              account_age_days: null,
+              participated_in_linked_issue: false,
+              recent_cross_repo_prs_7d: null,
+              cross_repo_merge_rate: null,
+              signals: [],
+            }
+          }
+          defaultTargetRepo={pr.author_provenance?.target_repo}
+          isDemo={repoSource === 'demo'}
+          onClose={() => setShowProvenance(false)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

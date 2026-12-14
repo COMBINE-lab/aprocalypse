@@ -74,6 +74,7 @@ pub fn api_router(state: Arc<AppState>) -> Router {
         .route("/api/system/clis", get(detect_clis))
         .route("/api/system/github-auth", get(github_auth_status))
         .route("/api/system/github-token", post(save_github_token))
+        .route("/api/provenance/{login}", get(lookup_provenance))
         // SSE progress
         .route("/api/events/triage", get(triage_events_sse))
         // Repositories
@@ -176,6 +177,59 @@ async fn triage_events_sse(
         Err(_) => None,
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize, Default)]
+struct LookupProvenanceQuery {
+    repo: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn lookup_provenance(
+    State(state): State<Arc<AppState>>,
+    Path(login): Path<String>,
+    Query(q): Query<LookupProvenanceQuery>,
+) -> ApiResult<serde_json::Value> {
+    let cleaned = login.trim().trim_start_matches('@');
+    if cleaned.is_empty() {
+        return Err(ApiError::bad_request("GitHub username is required."));
+    }
+
+    // If querying a demo sandbox repo/author without forced refresh, return cached demo provenance
+    if !q.refresh {
+        let is_demo_repo = q
+            .repo
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("bioflow-rs/kmerkit"));
+        if is_demo_repo
+            && let Ok(demo_prs) = db::list_pull_requests(&state.pool, demo_seed::DEMO_REPO_ID, true).await
+            && let Some(pr) = demo_prs
+                .into_iter()
+                .find(|p| p.author.eq_ignore_ascii_case(cleaned))
+        {
+            return Ok(Json(json!({ "provenance": pr.author_provenance })));
+        }
+    }
+
+    let target_pair: Option<(String, String)> = q.repo.as_deref().and_then(|r| {
+        let trimmed = r
+            .trim()
+            .trim_start_matches("https://github.com/")
+            .trim_start_matches("http://github.com/")
+            .trim_matches('/');
+        trimmed
+            .split_once('/')
+            .map(|(o, n)| (o.to_string(), n.to_string()))
+    });
+    let target_ref = target_pair
+        .as_ref()
+        .map(|(o, n)| (o.as_str(), n.as_str()));
+
+    let prov = github::lookup_contributor_provenance(&state.pool, cleaned, target_ref)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "provenance": prov })))
 }
 
 async fn list_repos(State(state): State<Arc<AppState>>) -> ApiResult<serde_json::Value> {
@@ -1791,6 +1845,7 @@ mod tests {
         db::upsert_repository(&pool, &updated_repo).await.unwrap();
 
         let res_repos = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/repos")
@@ -1806,6 +1861,23 @@ mod tests {
         let repo_arr = repos_body["repositories"].as_array().unwrap();
         assert_eq!(repo_arr.len(), 2);
         assert!(repo_arr.iter().any(|r| r["id"] == "gh-test-salmon" && r["full_name"] == "COMBINE-lab/salmon"));
+
+        // 11. Contributor provenance lookup endpoint (demo sandbox author)
+        let res_prov = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/provenance/dr_sara_k?repo=bioflow-rs/kmerkit")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_prov.status(), StatusCode::OK);
+        let prov_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_prov.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(prov_body["provenance"]["login"], "dr_sara_k");
+        assert!(!prov_body["provenance"]["recent_prs"].as_array().unwrap().is_empty());
 
         let _ = std::fs::remove_file(tmp);
     }

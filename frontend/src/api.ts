@@ -1,4 +1,5 @@
 import type {
+  AuthorProvenance,
   CliDetectionStatus,
   CollisionCluster,
   GithubAuthStatus,
@@ -40,6 +41,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
+  lookupProvenance: (login: string, repo?: string, refresh = false) => {
+    const params = new URLSearchParams();
+    if (repo) params.set('repo', repo);
+    if (refresh) params.set('refresh', 'true');
+    const qs = params.toString();
+    return request<{ provenance: AuthorProvenance }>(
+      `/api/provenance/${encodeURIComponent(login)}${qs ? `?${qs}` : ''}`
+    );
+  },
 
   // Repos
   listRepos: () => request<{ repositories: Repository[] }>('/api/repos'),

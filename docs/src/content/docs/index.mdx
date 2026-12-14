@@ -12,6 +12,10 @@ hero:
       link: /aprocalypse/guides/composable-rules/
       icon: open-book
       variant: secondary
+    - text: Provenance lookup
+      link: /aprocalypse/provenance/
+      icon: magnifier
+      variant: secondary
     - text: View on GitHub
       link: https://github.com/COMBINE-lab/aprocalypse
       icon: external
@@ -67,5 +71,10 @@ import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 		title="AI providers & worktrees"
 		description="Run codex, claude, or gemini CLIs in detached read-only git worktrees, or connect BYO APIs."
 		href="/aprocalypse/guides/ai-providers/"
+	/>
+	<LinkCard
+		title="Contributor provenance lookup"
+		description="Browser-only username lookup tool for 90-day PR outcomes, repo dispersion, and non-punitive signals."
+		href="/aprocalypse/provenance/"
 	/>
 </CardGrid>

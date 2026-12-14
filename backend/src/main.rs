@@ -99,6 +99,17 @@ enum Commands {
         #[arg(long)]
         local_path: Option<String>,
     },
+    /// Inspect public contributor provenance signals for a GitHub username
+    InspectUser {
+        /// GitHub username (with or without leading @)
+        username: String,
+        /// Optional target repository in owner/name format for repo/org context
+        #[arg(long)]
+        repo: Option<String>,
+        /// Print raw JSON instead of a formatted summary
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -133,6 +144,81 @@ async fn main() -> Result<()> {
                 "Synced {} open PR(s) for {} (id={})",
                 count, synced_repo.full_name, synced_repo.id
             );
+        }
+        Commands::InspectUser {
+            username,
+            repo,
+            json: as_json,
+        } => {
+            let target_pair = repo.as_deref().and_then(|r| {
+                r.trim()
+                    .split_once('/')
+                    .map(|(o, n)| (o.to_string(), n.to_string()))
+            });
+            let target_ref = target_pair
+                .as_ref()
+                .map(|(o, n)| (o.as_str(), n.as_str()));
+            let prov = github::lookup_contributor_provenance(&pool, &username, target_ref).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&prov)?);
+            } else {
+                println!(
+                    "@{} ({})",
+                    prov.login,
+                    prov.html_url
+                        .as_deref()
+                        .unwrap_or("https://github.com")
+                );
+                if let Some(ref name) = prov.display_name {
+                    print!("  Name: {name}");
+                    if let Some(ref company) = prov.company {
+                        print!(" · {company}");
+                    }
+                    println!();
+                }
+                if let Some(age) = prov.account_age_days {
+                    println!(
+                        "  Account age: {age}d · Public repos: {}",
+                        prov.public_repos
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "?".into())
+                    );
+                }
+                if let Some(ref target) = prov.target_repo {
+                    println!(
+                        "  Target repo ({target}): {} merged, {} closed unmerged ({} merged across org)",
+                        prov.repo_merged_prs, prov.repo_closed_unmerged_prs, prov.org_merged_prs
+                    );
+                }
+                println!(
+                    "  Last 90d (public PRs): {} merged · {} open · {} closed unmerged | 7d: {} PRs across {} repo(s)",
+                    prov.merged_prs_90d,
+                    prov.open_prs_90d,
+                    prov.closed_unmerged_prs_90d,
+                    prov.recent_cross_repo_prs_7d.unwrap_or(0),
+                    prov.distinct_repos_7d.unwrap_or(0)
+                );
+                if !prov.signals.is_empty() {
+                    println!("  Signals:");
+                    for s in &prov.signals {
+                        let tag = match s.level.as_str() {
+                            "positive" => "+",
+                            "caution" => "!",
+                            _ => "~",
+                        };
+                        println!("    [{tag}] {} — {}", s.label, s.detail);
+                    }
+                }
+                if !prov.recent_prs.is_empty() {
+                    println!("  Recent PRs (up to 10):");
+                    for p in prov.recent_prs.iter().take(10) {
+                        println!(
+                            "    - [{}] {}#{} {} ({})",
+                            p.state, p.repo_full_name, p.number, p.title, p.html_url
+                        );
+                    }
+                }
+            }
         }
         Commands::Serve {
             host,

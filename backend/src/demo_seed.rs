@@ -5,8 +5,8 @@ use crate::collisions;
 use crate::db;
 use crate::github;
 use crate::models::{
-    AuthorProvenance, PrComment, PrFileDiff, ProviderConfig, PullRequest, Repository,
-    ValidationGate, ValidationMetrics, ValidationProfile,
+    AuthorProvenance, PrComment, PrFileDiff, ProvenancePrSample, ProviderConfig, PullRequest,
+    Repository, ValidationGate, ValidationMetrics, ValidationProfile,
 };
 use crate::providers::{self, TriageContext};
 use crate::rule_packs;
@@ -480,29 +480,165 @@ Thank you for helping improve `kmerkit` (fast Rust + Python sequence indexing, i
 }
 
 fn build_demo_provenance(pr: &PullRequest) -> AuthorProvenance {
-    let (closed_unmerged, age_days, discussed, cross_7d, merge_rate) = match pr.number {
-        201 | 202 | 203 | 208 | 211 => (0, Some(980), !pr.linked_issues.is_empty(), Some(2), Some(0.88)),
-        204 => (1, Some(640), true, Some(3), Some(0.75)),
-        205 => (2, Some(18), false, Some(14), Some(0.14)),
-        206 => (1, Some(22), false, Some(11), Some(0.18)),
-        207 => (3, Some(12), false, Some(19), Some(0.08)),
-        209 => (2, Some(26), false, Some(16), Some(0.12)),
-        210 => (0, Some(410), false, Some(2), Some(0.50)),
-        212 => (0, Some(520), true, Some(1), Some(1.0)),
-        214 => (1, Some(34), false, Some(12), Some(0.17)),
-        _ => (0, Some(365), !pr.linked_issues.is_empty(), Some(1), Some(0.80)),
+    let now = chrono::Utc::now();
+    let make_sample = |repo: &str,
+                       num: i64,
+                       state: &str,
+                       merged: bool,
+                       days: i64,
+                       close_h: Option<i64>,
+                       comments: i64| {
+        let created = now - chrono::Duration::days(days);
+        ProvenancePrSample {
+            repo_full_name: repo.into(),
+            number: num,
+            title: format!("Demo PR #{num} in {repo}"),
+            state: state.into(),
+            merged,
+            created_at: created.to_rfc3339(),
+            closed_at: close_h.map(|h| (created + chrono::Duration::hours(h)).to_rfc3339()),
+            comments,
+            html_url: format!("https://github.com/{repo}/pull/{num}"),
+        }
     };
-    github::build_provenance_signals(AuthorProvenance {
-        login: pr.author.clone(),
-        association: pr.author_association.clone(),
-        repo_merged_prs: pr.author_merged_prs,
-        repo_closed_unmerged_prs: closed_unmerged,
-        account_age_days: age_days,
-        participated_in_linked_issue: discussed,
-        recent_cross_repo_prs_7d: cross_7d,
-        cross_repo_merge_rate: merge_rate,
-        signals: vec![],
-    })
+
+    let (closed_unmerged, org_merged, age_days, discussed, public_repos, bio, company, samples) =
+        match pr.number {
+            201 | 202 | 203 | 208 | 211 => (
+                0,
+                3,
+                Some(980),
+                !pr.linked_issues.is_empty(),
+                Some(24),
+                Some("Computational genomics & Rust bioinformatics tools".into()),
+                Some("BioFlow Lab".into()),
+                vec![
+                    make_sample("bioflow-rs/kmerkit", pr.number, "open", false, 1, None, 2),
+                    make_sample("bioflow-rs/kmerkit", pr.number - 40, "merged", true, 11, Some(14), 4),
+                    make_sample("bioflow-rs/kmerkit", pr.number - 55, "merged", true, 27, Some(22), 3),
+                    make_sample("bioflow-rs/seqio-rs", 88, "merged", true, 34, Some(9), 2),
+                    make_sample("bioflow-rs/seqio-rs", 79, "merged", true, 52, Some(18), 5),
+                    make_sample("bioconda/bioconda-recipes", 41201, "merged", true, 64, Some(6), 3),
+                ],
+            ),
+            204 => (
+                1,
+                1,
+                Some(640),
+                true,
+                Some(12),
+                Some("PhD candidate working on de Bruijn graphs & k-mer indexing".into()),
+                Some("Dept. of Computer Science".into()),
+                vec![
+                    make_sample("bioflow-rs/kmerkit", 204, "open", false, 1, None, 3),
+                    make_sample("bioflow-rs/kmerkit", 162, "merged", true, 24, Some(30), 6),
+                    make_sample("bioflow-rs/seqio-rs", 64, "merged", true, 48, Some(16), 2),
+                    make_sample("bioflow-rs/kmerkit", 150, "closed", false, 68, Some(40), 4),
+                ],
+            ),
+            205 | 206 | 207 | 209 | 214 => {
+                let mut spray = vec![make_sample(
+                    "bioflow-rs/kmerkit",
+                    pr.number,
+                    "open",
+                    false,
+                    0,
+                    None,
+                    0,
+                )];
+                let targets = [
+                    "fast-json/parser",
+                    "ml-ops/tinygrad-fork",
+                    "web-ui/tailwind-kit",
+                    "cli-tools/ripgrep-ext",
+                    "py-science/matrix-opt",
+                    "rust-db/kvstore",
+                    "go-net/proxy-lite",
+                    "bio-misc/fasta-utils",
+                ];
+                for (idx, repo) in targets.iter().enumerate() {
+                    spray.push(make_sample(
+                        repo,
+                        500 + idx as i64,
+                        "closed",
+                        false,
+                        1 + (idx as i64 % 3),
+                        Some(2),
+                        0,
+                    ));
+                }
+                spray.push(make_sample(
+                    "docs-org/typo-repo",
+                    12,
+                    "merged",
+                    true,
+                    18,
+                    Some(5),
+                    1,
+                ));
+                (
+                    if pr.number == 207 { 3 } else { 2 },
+                    0,
+                    Some(if pr.number == 207 { 12 } else { 21 }),
+                    false,
+                    Some(2),
+                    None,
+                    None,
+                    spray,
+                )
+            }
+            210 | 212 => (
+                0,
+                0,
+                Some(460),
+                pr.number == 212,
+                Some(6),
+                Some("Postdoc in transcriptomics & RNA-seq quantification".into()),
+                Some("University Genomics Core".into()),
+                vec![
+                    make_sample("bioflow-rs/kmerkit", pr.number, "open", false, 2, None, 1),
+                    make_sample("nf-core/rnaseq", 1142, "merged", true, 41, Some(36), 5),
+                ],
+            ),
+            _ => (
+                0,
+                0,
+                Some(365),
+                !pr.linked_issues.is_empty(),
+                Some(8),
+                None,
+                None,
+                vec![make_sample(
+                    "bioflow-rs/kmerkit",
+                    pr.number,
+                    "open",
+                    false,
+                    1,
+                    None,
+                    1,
+                )],
+            ),
+        };
+
+    github::compute_provenance_from_samples(
+        AuthorProvenance {
+            login: pr.author.clone(),
+            association: pr.author_association.clone(),
+            html_url: Some(format!("https://github.com/{}", pr.author)),
+            bio,
+            company,
+            public_repos,
+            target_repo: Some("bioflow-rs/kmerkit".into()),
+            repo_merged_prs: pr.author_merged_prs,
+            repo_closed_unmerged_prs: closed_unmerged,
+            org_merged_prs: org_merged,
+            account_age_days: age_days,
+            participated_in_linked_issue: discussed,
+            ..Default::default()
+        },
+        samples,
+        now,
+    )
 }
 
 fn build_demo_comments(pr: &PullRequest, now: &str) -> Vec<PrComment> {

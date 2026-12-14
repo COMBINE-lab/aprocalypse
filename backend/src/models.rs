@@ -68,6 +68,23 @@ pub struct ProvenanceSignal {
     pub label: String,
     pub level: String, // "positive" | "neutral" | "caution"
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProvenancePrSample {
+    pub repo_full_name: String,
+    pub number: i64,
+    pub title: String,
+    pub state: String, // "open" | "merged" | "closed"
+    pub merged: bool,
+    pub created_at: String,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub comments: i64,
+    pub html_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -77,9 +94,29 @@ pub struct AuthorProvenance {
     #[serde(default)]
     pub association: String,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub blog: Option<String>,
+    #[serde(default)]
+    pub public_repos: Option<i64>,
+    #[serde(default)]
+    pub followers: Option<i64>,
+    #[serde(default)]
+    pub target_repo: Option<String>,
+    #[serde(default)]
     pub repo_merged_prs: i64,
     #[serde(default)]
     pub repo_closed_unmerged_prs: i64,
+    #[serde(default)]
+    pub org_merged_prs: i64,
     #[serde(default)]
     pub account_age_days: Option<i64>,
     #[serde(default)]
@@ -87,7 +124,33 @@ pub struct AuthorProvenance {
     #[serde(default)]
     pub recent_cross_repo_prs_7d: Option<i64>,
     #[serde(default)]
+    pub recent_prs_30d: Option<i64>,
+    #[serde(default)]
+    pub recent_prs_90d: Option<i64>,
+    #[serde(default)]
+    pub distinct_repos_7d: Option<i64>,
+    #[serde(default)]
+    pub distinct_repos_30d: Option<i64>,
+    #[serde(default)]
+    pub distinct_repos_90d: Option<i64>,
+    #[serde(default)]
+    pub merged_prs_90d: i64,
+    #[serde(default)]
+    pub open_prs_90d: i64,
+    #[serde(default)]
+    pub closed_unmerged_prs_90d: i64,
+    #[serde(default)]
     pub cross_repo_merge_rate: Option<f64>,
+    #[serde(default)]
+    pub median_close_hours_unmerged: Option<f64>,
+    #[serde(default)]
+    pub burst_prs_24h: Option<i64>,
+    #[serde(default)]
+    pub discussion_engagement_rate: Option<f64>,
+    #[serde(default)]
+    pub recent_prs: Vec<ProvenancePrSample>,
+    #[serde(default)]
+    pub fetched_at: Option<String>,
     #[serde(default)]
     pub signals: Vec<ProvenanceSignal>,
 }

@@ -46,6 +46,12 @@ export default defineConfig({
 					],
 				},
 				{
+					label: 'Tools',
+					items: [
+						{ label: 'Provenance lookup', slug: 'provenance' },
+					],
+				},
+				{
 					label: 'Reference',
 					items: [
 						{ label: 'Rule pack YAML schema', slug: 'reference/rules-schema' },

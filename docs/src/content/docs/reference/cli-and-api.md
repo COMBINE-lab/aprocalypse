@@ -31,6 +31,14 @@ Syncs open PRs, diffs, CI statuses, `CONTRIBUTING.md`, `.aprocalypse/rules.yaml`
 aprocalypse sync <owner/name> [--max-prs 30] [--local-path /path/to/clone]
 ```
 
+### `aprocalypse inspect-user`
+
+Fetches public GitHub contributor provenance signals (90-day merge trajectory, repository dispersion, 24-hour burst rate, and optional target repo/org history) for any GitHub username.
+
+```bash
+aprocalypse inspect-user <username> [--repo owner/name] [--json]
+```
+
 ## Local REST & SSE API
 
 All endpoints listen on `http://127.0.0.1:8787` by default and return JSON.
@@ -43,6 +51,7 @@ All endpoints listen on `http://127.0.0.1:8787` by default and return JSON.
 | `GET /api/system/clis` | Auto-detect local `codex`, `claude`, and `gemini` binaries. |
 | `GET /api/system/github-auth` | Check active GitHub authentication (`gh_cli`, `env_token`, `saved_pat`). |
 | `POST /api/system/github-token` | Save a GitHub PAT to local SQLite settings. |
+| `GET /api/provenance/{login}` | Fetch public contributor provenance signals (`?repo=owner/name`, `?refresh=true`). |
 | `GET /api/repos` | List synced repositories and the Demo Sandbox. |
 | `POST /api/repos/sync` | Sync a GitHub repository (`owner`, `name`, `max_prs`, optional `local_path`). |
 | `PUT /api/repos/{repo_id}/local-path` | Attach or clear a local git clone path for detached PR worktrees. |

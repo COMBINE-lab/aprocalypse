@@ -9,8 +9,8 @@ use tokio::process::Command;
 
 use crate::db;
 use crate::models::{
-    AuthorProvenance, GithubAuthStatus, PrComment, PrFileDiff, ProvenanceSignal, PullRequest,
-    Repository, RulePack, TriageRun, ValidationGate,
+    AuthorProvenance, GithubAuthStatus, PrComment, PrFileDiff, ProvenancePrSample,
+    ProvenanceSignal, PullRequest, Repository, RulePack, TriageRun, ValidationGate,
 };
 use crate::rule_packs::{self, RemotePackRef};
 use crate::scanner;
@@ -103,10 +103,151 @@ pub async fn check_github_auth(pool: &SqlitePool) -> GithubAuthStatus {
     }
 }
 
+fn parse_repo_from_api_url(url: &str) -> String {
+    // e.g. "https://api.github.com/repos/COMBINE-lab/salmon" -> "COMBINE-lab/salmon"
+    url.split("/repos/").nth(1).unwrap_or("").trim_matches('/').to_string()
+}
+
+fn parse_rfc3339(ts: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+/// Computes dispersion, 90d outcome trajectory, burstiness, and median unmerged close time
+/// from a list of recent PR samples, then builds non-blocking provenance signals.
+pub fn compute_provenance_from_samples(
+    mut prov: AuthorProvenance,
+    mut samples: Vec<ProvenancePrSample>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> AuthorProvenance {
+    use std::collections::HashSet;
+
+    samples.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+
+    let cutoff_7d = now - chrono::Duration::days(7);
+    let cutoff_30d = now - chrono::Duration::days(30);
+    let cutoff_90d = now - chrono::Duration::days(90);
+
+    let mut prs_7d = 0i64;
+    let mut prs_30d = 0i64;
+    let mut prs_90d = 0i64;
+    let mut repos_7d: HashSet<String> = HashSet::new();
+    let mut repos_30d: HashSet<String> = HashSet::new();
+    let mut repos_90d: HashSet<String> = HashSet::new();
+    let mut merged_90d = 0i64;
+    let mut open_90d = 0i64;
+    let mut closed_unmerged_90d = 0i64;
+    let mut close_hours_unmerged: Vec<f64> = Vec::new();
+    let mut commented_90d = 0i64;
+    let mut events_30d: Vec<(chrono::DateTime<chrono::Utc>, String)> = Vec::new();
+
+    for s in &samples {
+        let Some(created) = parse_rfc3339(&s.created_at) else {
+            continue;
+        };
+        let repo_key = s.repo_full_name.to_lowercase();
+        if created >= cutoff_7d {
+            prs_7d += 1;
+            if !repo_key.is_empty() {
+                repos_7d.insert(repo_key.clone());
+            }
+        }
+        if created >= cutoff_30d {
+            prs_30d += 1;
+            if !repo_key.is_empty() {
+                repos_30d.insert(repo_key.clone());
+                events_30d.push((created, repo_key.clone()));
+            }
+        }
+        if created >= cutoff_90d {
+            prs_90d += 1;
+            if !repo_key.is_empty() {
+                repos_90d.insert(repo_key);
+            }
+            if s.comments > 0 {
+                commented_90d += 1;
+            }
+            if s.merged || s.state == "merged" {
+                merged_90d += 1;
+            } else if s.state == "closed" {
+                closed_unmerged_90d += 1;
+                if let Some(closed_dt) = s.closed_at.as_deref().and_then(parse_rfc3339) {
+                    let hrs = (closed_dt - created).num_minutes().max(0) as f64 / 60.0;
+                    close_hours_unmerged.push(hrs);
+                }
+            } else {
+                open_90d += 1;
+            }
+        }
+    }
+
+    // Rolling 24h burst across distinct repositories over the last 30 days
+    events_30d.sort_by_key(|(dt, _)| *dt);
+    let mut max_burst_repos = 0usize;
+    for i in 0..events_30d.len() {
+        let window_end = events_30d[i].0 + chrono::Duration::hours(24);
+        let mut distinct: HashSet<&str> = HashSet::new();
+        for (dt, r) in &events_30d[i..] {
+            if *dt <= window_end {
+                distinct.insert(r.as_str());
+            } else {
+                break;
+            }
+        }
+        if distinct.len() > max_burst_repos {
+            max_burst_repos = distinct.len();
+        }
+    }
+
+    if !samples.is_empty() || prov.recent_cross_repo_prs_7d.is_none() {
+        prov.recent_cross_repo_prs_7d = Some(prs_7d);
+        prov.recent_prs_30d = Some(prs_30d);
+        prov.recent_prs_90d = Some(prs_90d);
+        prov.distinct_repos_7d = Some(repos_7d.len() as i64);
+        prov.distinct_repos_30d = Some(repos_30d.len() as i64);
+        prov.distinct_repos_90d = Some(repos_90d.len() as i64);
+        prov.merged_prs_90d = merged_90d;
+        prov.open_prs_90d = open_90d;
+        prov.closed_unmerged_prs_90d = closed_unmerged_90d;
+        if merged_90d + closed_unmerged_90d > 0 {
+            prov.cross_repo_merge_rate =
+                Some(merged_90d as f64 / (merged_90d + closed_unmerged_90d) as f64);
+        }
+        if !close_hours_unmerged.is_empty() {
+            close_hours_unmerged
+                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = close_hours_unmerged.len() / 2;
+            let med = if close_hours_unmerged.len().is_multiple_of(2) {
+                (close_hours_unmerged[mid - 1] + close_hours_unmerged[mid]) / 2.0
+            } else {
+                close_hours_unmerged[mid]
+            };
+            prov.median_close_hours_unmerged = Some((med * 10.0).round() / 10.0);
+        }
+        if max_burst_repos > 0 {
+            prov.burst_prs_24h = Some(max_burst_repos as i64);
+        }
+        if prs_90d > 0 {
+            prov.discussion_engagement_rate = Some(commented_90d as f64 / prs_90d as f64);
+        }
+    }
+
+    prov.recent_prs = samples.into_iter().take(25).collect();
+    prov.fetched_at = Some(now.to_rfc3339());
+    build_provenance_signals(prov)
+}
+
 /// Builds non-blocking, informative contributor provenance signals.
-/// Designed to surface spray-gun agent patterns softly without blocking first-time academic contributors.
+/// Designed to surface observable behavioral patterns transparently without penalizing
+/// first-time academic or domain contributors.
 pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance {
     let mut signals = Vec::new();
+    let author_prs_url = format!(
+        "https://github.com/pulls?q=is%3Apr+author%3A{}",
+        prov.login
+    );
+    let target_repo = prov.target_repo.clone();
 
     if matches!(
         prov.association.as_str(),
@@ -116,9 +257,17 @@ pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance 
             code: "CORE_MEMBER".into(),
             label: "Core / Collaborator".into(),
             level: "positive".into(),
-            detail: format!("@{} is a repository {}.", prov.login, prov.association.to_lowercase()),
+            detail: format!(
+                "@{} is a repository {}.",
+                prov.login,
+                prov.association.to_lowercase()
+            ),
+            url: prov.html_url.clone(),
         });
     } else if prov.repo_merged_prs >= 2 {
+        let repo_url = target_repo.as_ref().map(|r| {
+            format!("https://github.com/{r}/pulls?q=is%3Apr+is%3Amerged+author%3A{}", prov.login)
+        });
         signals.push(ProvenanceSignal {
             code: "RETURNING_CONTRIBUTOR".into(),
             label: format!("{} prior merged PRs", prov.repo_merged_prs),
@@ -127,13 +276,49 @@ pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance 
                 "@{} has {} merged PR(s) in this repository ({} closed unmerged).",
                 prov.login, prov.repo_merged_prs, prov.repo_closed_unmerged_prs
             ),
+            url: repo_url,
         });
-    } else if prov.repo_merged_prs == 0 {
+    } else if prov.repo_merged_prs == 1 {
+        let repo_url = target_repo.as_ref().map(|r| {
+            format!("https://github.com/{r}/pulls?q=is%3Apr+is%3Amerged+author%3A{}", prov.login)
+        });
+        signals.push(ProvenanceSignal {
+            code: "RETURNING_CONTRIBUTOR".into(),
+            label: "1 prior merged PR".into(),
+            level: "positive".into(),
+            detail: format!(
+                "@{} has 1 previously merged PR in this repository ({} closed unmerged).",
+                prov.login, prov.repo_closed_unmerged_prs
+            ),
+            url: repo_url,
+        });
+    } else if target_repo.is_some() || !prov.association.is_empty() {
         signals.push(ProvenanceSignal {
             code: "FIRST_TIME_CONTRIBUTOR".into(),
             label: "First-time contributor".into(),
             level: "neutral".into(),
-            detail: "No prior merged PRs in this repo. Treat warmly—many scientific OSS fixes come from domain researchers.".into(),
+            detail: "No prior merged PRs in this repo. Treat warmly—many scientific OSS fixes come from domain researchers opening their first PR.".into(),
+            url: None,
+        });
+    }
+
+    if prov.org_merged_prs >= 1
+        && prov.repo_merged_prs == 0
+        && let Some(ref repo) = target_repo
+        && let Some((org, _)) = repo.split_once('/')
+    {
+        signals.push(ProvenanceSignal {
+            code: "ORG_CONTRIBUTOR".into(),
+            label: format!("{} merged in {org}", prov.org_merged_prs),
+            level: "positive".into(),
+            detail: format!(
+                "@{} has {} merged PR(s) in other `{org}` repositories.",
+                prov.login, prov.org_merged_prs
+            ),
+            url: Some(format!(
+                "https://github.com/pulls?q=org%3A{org}+is%3Apr+is%3Amerged+author%3A{}",
+                prov.login
+            )),
         });
     }
 
@@ -143,24 +328,131 @@ pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance 
             label: "Discussed linked issue".into(),
             level: "positive".into(),
             detail: "Author engaged in a linked GitHub issue prior to submitting this PR.".into(),
+            url: None,
         });
     }
 
-    if let Some(recent_7d) = prov.recent_cross_repo_prs_7d
-        && recent_7d >= 8
-    {
-        let rate_str = prov
-            .cross_repo_merge_rate
-            .map(|r| format!(" ({:.0}% merge rate)", r * 100.0))
-            .unwrap_or_default();
-        let low_rate = prov.cross_repo_merge_rate.map(|r| r < 0.25).unwrap_or(false);
+    let resolved_90d = prov.merged_prs_90d + prov.closed_unmerged_prs_90d;
+    if let Some(rate) = prov.cross_repo_merge_rate {
+        let pct = (rate * 100.0).round() as i64;
+        if resolved_90d >= 5 && rate >= 0.60 {
+            signals.push(ProvenanceSignal {
+                code: "STRONG_TRACK_RECORD".into(),
+                label: format!("{pct}% merge rate ({} merged / 90d)", prov.merged_prs_90d),
+                level: "positive".into(),
+                detail: format!(
+                    "Across public repositories in the last 90 days: {} merged, {} closed unmerged ({pct}% merge rate).",
+                    prov.merged_prs_90d, prov.closed_unmerged_prs_90d
+                ),
+                url: Some(author_prs_url.clone()),
+            });
+        } else if resolved_90d >= 5 && rate < 0.25 {
+            signals.push(ProvenanceSignal {
+                code: "LOW_CROSS_REPO_MERGE_RATE".into(),
+                label: format!("{pct}% merge rate ({}/{} merged)", prov.merged_prs_90d, resolved_90d),
+                level: "caution".into(),
+                detail: format!(
+                    "In the last 90 days across public repos: {} merged vs {} closed unmerged ({pct}%). Consider requesting verification evidence or a brief explanation.",
+                    prov.merged_prs_90d, prov.closed_unmerged_prs_90d
+                ),
+                url: Some(author_prs_url.clone()),
+            });
+        }
+    }
+
+    // Repo dispersion ("spray ratio") vs focused velocity
+    let prs_7d = prov.recent_cross_repo_prs_7d.unwrap_or(0);
+    let distinct_7d = prov.distinct_repos_7d.unwrap_or(0);
+    let distinct_30d = prov.distinct_repos_30d.unwrap_or(0);
+    if (prs_7d >= 6 && distinct_7d >= 5) || distinct_30d >= 10 {
+        let label = if distinct_7d >= 5 {
+            format!("{prs_7d} PRs across {distinct_7d} repos / 7d")
+        } else {
+            format!("{distinct_30d} distinct repos / 30d")
+        };
         signals.push(ProvenanceSignal {
-            code: "HIGH_CROSS_REPO_VELOCITY".into(),
-            label: format!("{recent_7d} PRs / 7d across repos"),
-            level: if low_rate { "caution" } else { "neutral" }.into(),
+            code: "REPO_SPRAY_PATTERN".into(),
+            label,
+            level: "caution".into(),
             detail: format!(
-                "High cross-repository PR volume: {recent_7d} PRs opened in the last 7 days{rate_str}. Consider asking a quick proof-of-understanding question."
+                "Broad multi-repository PR dispersion: {prs_7d} PRs across {distinct_7d} distinct repo(s) in 7 days ({distinct_30d} distinct repos in 30 days). Check whether the PR reflects genuine context on this codebase."
             ),
+            url: Some(author_prs_url.clone()),
+        });
+    } else if prs_7d >= 8 {
+        if distinct_7d > 0 && distinct_7d <= 2 {
+            signals.push(ProvenanceSignal {
+                code: "HIGH_VELOCITY_FOCUSED".into(),
+                label: format!("{prs_7d} PRs in {distinct_7d} repo(s) / 7d"),
+                level: "neutral".into(),
+                detail: format!(
+                    "High recent PR velocity ({prs_7d} PRs in 7 days) concentrated in {distinct_7d} repository(ies)—looks like focused sprint work rather than cross-repo spraying."
+                ),
+                url: Some(author_prs_url.clone()),
+            });
+        } else {
+            let rate_str = prov
+                .cross_repo_merge_rate
+                .map(|r| format!(" ({:.0}% merge rate)", r * 100.0))
+                .unwrap_or_default();
+            let low_rate = prov.cross_repo_merge_rate.map(|r| r < 0.25).unwrap_or(false);
+            signals.push(ProvenanceSignal {
+                code: "HIGH_CROSS_REPO_VELOCITY".into(),
+                label: format!("{prs_7d} PRs / 7d across repos"),
+                level: if low_rate { "caution" } else { "neutral" }.into(),
+                detail: format!(
+                    "High cross-repository PR volume: {prs_7d} PRs opened in the last 7 days{rate_str}. Consider asking a quick proof-of-understanding question."
+                ),
+                url: Some(author_prs_url.clone()),
+            });
+        }
+    }
+
+    if let Some(burst) = prov.burst_prs_24h
+        && burst >= 5
+    {
+        signals.push(ProvenanceSignal {
+            code: "BURST_SUBMISSIONS".into(),
+            label: format!("{burst} repos in 24h"),
+            level: "caution".into(),
+            detail: format!(
+                "Opened PRs across {burst} distinct repositories within a single 24-hour window in the last 30 days."
+            ),
+            url: Some(author_prs_url.clone()),
+        });
+    }
+
+    if prov.closed_unmerged_prs_90d >= 4
+        && let Some(med_h) = prov.median_close_hours_unmerged
+        && med_h <= 6.0
+    {
+        signals.push(ProvenanceSignal {
+            code: "FAST_UNMERGED_CLOSES".into(),
+            label: format!("Median {:.1}h to unmerged close", med_h),
+            level: "caution".into(),
+            detail: format!(
+                "{} recent PR(s) were closed without merge with a median lifespan of {:.1} hour(s).",
+                prov.closed_unmerged_prs_90d, med_h
+            ),
+            url: Some(author_prs_url.clone()),
+        });
+    }
+
+    if prov.repo_closed_unmerged_prs >= 3 && prov.repo_merged_prs == 0 {
+        signals.push(ProvenanceSignal {
+            code: "REPEATED_UNMERGED_IN_REPO".into(),
+            label: format!("{} unmerged in this repo", prov.repo_closed_unmerged_prs),
+            level: "caution".into(),
+            detail: format!(
+                "@{} has {} prior closed-unmerged PR(s) and 0 merged PRs in this repository.",
+                prov.login, prov.repo_closed_unmerged_prs
+            ),
+            url: target_repo.as_ref().map(|r| {
+                format!(
+                    "https://github.com/{r}/pulls?q=is%3Apr+is%3Aunmerged+is%3Aclosed+author%3A{}",
+                    prov.login
+                )
+            }),
         });
     }
 
@@ -171,12 +463,249 @@ pub fn build_provenance_signals(mut prov: AuthorProvenance) -> AuthorProvenance 
             code: "NEW_GITHUB_ACCOUNT".into(),
             label: format!("Account age {days}d"),
             level: "neutral".into(),
-            detail: format!("GitHub account was created {days} day(s) ago."),
+            detail: format!(
+                "GitHub account was created {days} day(s) ago. New accounts are common for students and first-time open-source contributors."
+            ),
+            url: prov.html_url.clone(),
+        });
+    }
+
+    if let Some(pub_repos) = prov.public_repos
+        && pub_repos >= 10
+        && signals.iter().all(|s| s.level != "caution")
+    {
+        signals.push(ProvenanceSignal {
+            code: "ACTIVE_MAINTAINER".into(),
+            label: format!("{pub_repos} public repos"),
+            level: "positive".into(),
+            detail: format!("@{} maintains {pub_repos} public GitHub repositories.", prov.login),
+            url: prov.html_url.clone(),
         });
     }
 
     prov.signals = signals;
     prov
+}
+
+async fn fetch_user_profile_and_samples(
+    client: &Client,
+    token: Option<&str>,
+    login: &str,
+) -> Result<(Option<Value>, Vec<ProvenancePrSample>)> {
+    let user_url = format!("https://api.github.com/users/{login}");
+    let prs_q = format!(
+        "https://api.github.com/search/issues?q=is:pr+author:{login}&sort=created&order=desc&per_page=50"
+    );
+
+    let mut u_req = client
+        .get(&user_url)
+        .header("Accept", "application/vnd.github+json");
+    let mut s_req = client
+        .get(&prs_q)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        u_req = u_req.bearer_auth(t);
+        s_req = s_req.bearer_auth(t);
+    }
+
+    let (u_res, s_res) = tokio::join!(u_req.send(), s_req.send());
+
+    let user_val = match u_res {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            bail!("GitHub user `@{login}` not found (HTTP 404).");
+        }
+        Ok(resp) if resp.status().as_u16() == 403 || resp.status().as_u16() == 429 => {
+            bail!(
+                "GitHub API rate limit hit (HTTP {}). Authenticate via `gh auth login` or add a PAT in Providers settings.",
+                resp.status()
+            );
+        }
+        _ => None,
+    };
+
+    let mut samples = Vec::new();
+    if let Ok(resp) = s_res
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(items) = v["items"].as_array()
+    {
+        for it in items {
+            let repo_full_name = parse_repo_from_api_url(
+                it["repository_url"].as_str().unwrap_or(""),
+            );
+            let merged = it["pull_request"]["merged_at"].as_str().is_some();
+            let raw_state = it["state"].as_str().unwrap_or("open");
+            let state = if merged {
+                "merged".to_string()
+            } else {
+                raw_state.to_string()
+            };
+            samples.push(ProvenancePrSample {
+                repo_full_name,
+                number: it["number"].as_i64().unwrap_or(0),
+                title: it["title"].as_str().unwrap_or("").to_string(),
+                state,
+                merged,
+                created_at: it["created_at"].as_str().unwrap_or("").to_string(),
+                closed_at: it["closed_at"].as_str().map(String::from),
+                comments: it["comments"].as_i64().unwrap_or(0),
+                html_url: it["html_url"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+
+    Ok((user_val, samples))
+}
+
+fn apply_user_profile(prov: &mut AuthorProvenance, user: &Value, now: chrono::DateTime<chrono::Utc>) {
+    prov.avatar_url = user["avatar_url"].as_str().map(String::from);
+    prov.html_url = user["html_url"].as_str().map(String::from);
+    prov.display_name = user["name"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    prov.bio = user["bio"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    prov.company = user["company"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    prov.blog = user["blog"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    prov.public_repos = user["public_repos"].as_i64();
+    prov.followers = user["followers"].as_i64();
+    if let Some(created_dt) = user["created_at"].as_str().and_then(parse_rfc3339) {
+        prov.account_age_days = Some((now - created_dt).num_days().max(0));
+    }
+}
+
+async fn check_linked_issue_participation(
+    client: &Client,
+    token: Option<&str>,
+    owner: &str,
+    repo_name: &str,
+    login: &str,
+    linked_issues: &[i64],
+) -> bool {
+    let Some(&issue_num) = linked_issues.first() else {
+        return false;
+    };
+    let issue_url = format!("https://api.github.com/repos/{owner}/{repo_name}/issues/{issue_num}");
+    let comments_url = format!(
+        "https://api.github.com/repos/{owner}/{repo_name}/issues/{issue_num}/comments?per_page=30"
+    );
+    let mut i_req = client
+        .get(&issue_url)
+        .header("Accept", "application/vnd.github+json");
+    let mut c_req = client
+        .get(&comments_url)
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token {
+        i_req = i_req.bearer_auth(t);
+        c_req = c_req.bearer_auth(t);
+    }
+    let (i_res, c_res) = tokio::join!(i_req.send(), c_req.send());
+    if let Ok(resp) = i_res
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && v["user"]["login"]
+            .as_str()
+            .is_some_and(|u| u.eq_ignore_ascii_case(login))
+    {
+        return true;
+    }
+    if let Ok(resp) = c_res
+        && resp.status().is_success()
+        && let Ok(items) = resp.json::<Vec<Value>>().await
+        && items.iter().any(|c| {
+            c["user"]["login"]
+                .as_str()
+                .is_some_and(|u| u.eq_ignore_ascii_case(login))
+        })
+    {
+        return true;
+    }
+    false
+}
+
+/// Standalone live contributor provenance lookup for the `/api/provenance/{login}` endpoint
+/// and `aprocalypse inspect-user` CLI command.
+pub async fn lookup_contributor_provenance(
+    pool: &SqlitePool,
+    login: &str,
+    target_repo: Option<(&str, &str)>,
+) -> Result<AuthorProvenance> {
+    let login = login.trim().trim_start_matches('@');
+    if login.is_empty() {
+        bail!("GitHub username is required.");
+    }
+    let token = resolve_github_token(pool).await.map(|(t, _)| t);
+    let client = gh_client()?;
+    let now = chrono::Utc::now();
+
+    let (user_val, samples) =
+        fetch_user_profile_and_samples(&client, token.as_deref(), login).await?;
+
+    let mut prov = AuthorProvenance {
+        login: login.to_string(),
+        target_repo: target_repo.map(|(o, n)| format!("{o}/{n}")),
+        html_url: Some(format!("https://github.com/{login}")),
+        ..Default::default()
+    };
+
+    if let Some(ref u) = user_val {
+        apply_user_profile(&mut prov, u, now);
+    }
+
+    if let Some((owner, repo_name)) = target_repo {
+        let full = format!("{owner}/{repo_name}");
+        // Count target-repo & org PRs from the fetched 50-PR sample first, then supplement with a repo search
+        let repo_q = format!(
+            "https://api.github.com/search/issues?q=repo:{owner}/{repo_name}+is:pr+author:{login}&per_page=30"
+        );
+        let mut r_req = client
+            .get(&repo_q)
+            .header("Accept", "application/vnd.github+json");
+        if let Some(ref t) = token {
+            r_req = r_req.bearer_auth(t);
+        }
+        if let Ok(resp) = r_req.send().await
+            && resp.status().is_success()
+            && let Ok(v) = resp.json::<Value>().await
+            && let Some(items) = v["items"].as_array()
+        {
+            let mut merged = 0i64;
+            let mut closed_unmerged = 0i64;
+            for it in items {
+                if it["pull_request"]["merged_at"].as_str().is_some() {
+                    merged += 1;
+                } else if it["state"].as_str() == Some("closed") {
+                    closed_unmerged += 1;
+                }
+            }
+            prov.repo_merged_prs = merged;
+            prov.repo_closed_unmerged_prs = closed_unmerged;
+        } else {
+            prov.repo_merged_prs = samples
+                .iter()
+                .filter(|s| s.repo_full_name.eq_ignore_ascii_case(&full) && s.merged)
+                .count() as i64;
+            prov.repo_closed_unmerged_prs = samples
+                .iter()
+                .filter(|s| {
+                    s.repo_full_name.eq_ignore_ascii_case(&full)
+                        && !s.merged
+                        && s.state == "closed"
+                })
+                .count() as i64;
+        }
+
+        // Org-level merged PRs (excluding target repo itself) from recent sample
+        let org_prefix = format!("{}/", owner.to_lowercase());
+        let full_lower = full.to_lowercase();
+        prov.org_merged_prs = samples
+            .iter()
+            .filter(|s| {
+                let r = s.repo_full_name.to_lowercase();
+                r.starts_with(&org_prefix) && r != full_lower && s.merged
+            })
+            .count() as i64;
+    }
+
+    Ok(compute_provenance_from_samples(prov, samples, now))
 }
 
 async fn fetch_author_provenance(
@@ -188,9 +717,13 @@ async fn fetch_author_provenance(
     association: &str,
     linked_issues: &[i64],
 ) -> AuthorProvenance {
+    let now = chrono::Utc::now();
+    let full = format!("{owner}/{repo_name}");
     let mut prov = AuthorProvenance {
         login: login.to_string(),
         association: association.to_string(),
+        target_repo: Some(full.clone()),
+        html_url: Some(format!("https://github.com/{login}")),
         repo_merged_prs: if matches!(association, "MEMBER" | "OWNER" | "COLLABORATOR") {
             10
         } else if association == "CONTRIBUTOR" {
@@ -198,48 +731,65 @@ async fn fetch_author_provenance(
         } else {
             0
         },
-        participated_in_linked_issue: !linked_issues.is_empty(),
         ..Default::default()
     };
 
-    // Best-effort lightweight lookup of repo merged PR count + 7d cross-repo PR velocity (in parallel)
-    let merged_q = format!(
-        "https://api.github.com/search/issues?q=repo:{owner}/{repo_name}+is:pr+is:merged+author:{login}&per_page=1"
+    let repo_q = format!(
+        "https://api.github.com/search/issues?q=repo:{owner}/{repo_name}+is:pr+author:{login}&per_page=30"
     );
-    let week_ago = (chrono::Utc::now() - chrono::Duration::days(7))
-        .format("%Y-%m-%d")
-        .to_string();
-    let recent_q = format!(
-        "https://api.github.com/search/issues?q=is:pr+author:{login}+created:>={week_ago}&per_page=1"
-    );
-
-    let mut m_req = client
-        .get(&merged_q)
-        .header("Accept", "application/vnd.github+json");
-    let mut r_req = client
-        .get(&recent_q)
+    let mut repo_req = client
+        .get(&repo_q)
         .header("Accept", "application/vnd.github+json");
     if let Some(t) = token {
-        m_req = m_req.bearer_auth(t);
-        r_req = r_req.bearer_auth(t);
-    }
-    let (m_res, r_res) = tokio::join!(m_req.send(), r_req.send());
-    if let Ok(resp) = m_res
-        && resp.status().is_success()
-        && let Ok(v) = resp.json::<Value>().await
-        && let Some(cnt) = v["total_count"].as_i64()
-    {
-        prov.repo_merged_prs = cnt;
-    }
-    if let Ok(resp) = r_res
-        && resp.status().is_success()
-        && let Ok(v) = resp.json::<Value>().await
-        && let Some(cnt) = v["total_count"].as_i64()
-    {
-        prov.recent_cross_repo_prs_7d = Some(cnt);
+        repo_req = repo_req.bearer_auth(t);
     }
 
-    build_provenance_signals(prov)
+    let (profile_res, repo_res, discussed) = tokio::join!(
+        fetch_user_profile_and_samples(client, token, login),
+        repo_req.send(),
+        check_linked_issue_participation(client, token, owner, repo_name, login, linked_issues),
+    );
+    prov.participated_in_linked_issue = discussed;
+
+    let samples = match profile_res {
+        Ok((user_opt, s)) => {
+            if let Some(ref u) = user_opt {
+                apply_user_profile(&mut prov, u, now);
+            }
+            s
+        }
+        Err(_) => vec![],
+    };
+
+    if let Ok(resp) = repo_res
+        && resp.status().is_success()
+        && let Ok(v) = resp.json::<Value>().await
+        && let Some(items) = v["items"].as_array()
+    {
+        let mut merged = 0i64;
+        let mut closed_unmerged = 0i64;
+        for it in items {
+            if it["pull_request"]["merged_at"].as_str().is_some() {
+                merged += 1;
+            } else if it["state"].as_str() == Some("closed") {
+                closed_unmerged += 1;
+            }
+        }
+        prov.repo_merged_prs = merged;
+        prov.repo_closed_unmerged_prs = closed_unmerged;
+    }
+
+    let org_prefix = format!("{}/", owner.to_lowercase());
+    let full_lower = full.to_lowercase();
+    prov.org_merged_prs = samples
+        .iter()
+        .filter(|s| {
+            let r = s.repo_full_name.to_lowercase();
+            r.starts_with(&org_prefix) && r != full_lower && s.merged
+        })
+        .count() as i64;
+
+    compute_provenance_from_samples(prov, samples, now)
 }
 
 fn extract_linked_issues(text: &str) -> Vec<i64> {
@@ -1035,4 +1585,120 @@ pub async fn close_github_pr(
     }
     db::update_pr_state(pool, &pr.id, "closed").await?;
     Ok(format!("Closed PR #{} on GitHub.", pr.number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_pr(
+        repo: &str,
+        number: i64,
+        state: &str,
+        days_ago: i64,
+        close_hours: Option<i64>,
+        comments: i64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> ProvenancePrSample {
+        let created = now - chrono::Duration::days(days_ago);
+        let closed_at = close_hours.map(|h| (created + chrono::Duration::hours(h)).to_rfc3339());
+        ProvenancePrSample {
+            repo_full_name: repo.into(),
+            number,
+            title: format!("PR #{number} in {repo}"),
+            state: state.into(),
+            merged: state == "merged",
+            created_at: created.to_rfc3339(),
+            closed_at,
+            comments,
+            html_url: format!("https://github.com/{repo}/pull/{number}"),
+        }
+    }
+
+    #[test]
+    fn first_time_academic_contributor_has_zero_caution_signals() {
+        let now = chrono::Utc::now();
+        let prov = AuthorProvenance {
+            login: "grad-student-bio".into(),
+            association: "FIRST_TIME_CONTRIBUTOR".into(),
+            target_repo: Some("COMBINE-lab/salmon".into()),
+            account_age_days: Some(14),
+            participated_in_linked_issue: true,
+            ..Default::default()
+        };
+        let computed = compute_provenance_from_samples(
+            prov,
+            vec![sample_pr("COMBINE-lab/salmon", 901, "open", 0, None, 2, now)],
+            now,
+        );
+        assert!(
+            computed.signals.iter().all(|s| s.level != "caution"),
+            "first-time researcher should never receive caution signals: {:?}",
+            computed.signals
+        );
+        assert!(computed.signals.iter().any(|s| s.code == "FIRST_TIME_CONTRIBUTOR"));
+        assert!(computed.signals.iter().any(|s| s.code == "ISSUE_DISCUSSED"));
+        assert!(computed.signals.iter().any(|s| s.code == "NEW_GITHUB_ACCOUNT"));
+    }
+
+    #[test]
+    fn spray_gun_pattern_flags_dispersion_burst_low_merge_and_fast_closes() {
+        let now = chrono::Utc::now();
+        let mut samples = Vec::new();
+        for i in 0..8 {
+            samples.push(sample_pr(
+                &format!("org{i}/repo{i}"),
+                10 + i,
+                "closed",
+                2,
+                Some(2),
+                0,
+                now,
+            ));
+        }
+        samples.push(sample_pr("org9/repo9", 99, "merged", 12, Some(10), 3, now));
+
+        let prov = AuthorProvenance {
+            login: "spray-agent".into(),
+            association: "NONE".into(),
+            target_repo: Some("COMBINE-lab/salmon".into()),
+            account_age_days: Some(45),
+            ..Default::default()
+        };
+        let computed = compute_provenance_from_samples(prov, samples, now);
+        assert_eq!(computed.distinct_repos_7d, Some(8));
+        assert_eq!(computed.burst_prs_24h, Some(8));
+        assert_eq!(computed.merged_prs_90d, 1);
+        assert_eq!(computed.closed_unmerged_prs_90d, 8);
+        assert!(computed.signals.iter().any(|s| s.code == "REPO_SPRAY_PATTERN"));
+        assert!(computed.signals.iter().any(|s| s.code == "BURST_SUBMISSIONS"));
+        assert!(computed.signals.iter().any(|s| s.code == "LOW_CROSS_REPO_MERGE_RATE"));
+        assert!(computed.signals.iter().any(|s| s.code == "FAST_UNMERGED_CLOSES"));
+    }
+
+    #[test]
+    fn focused_sprint_contributor_is_not_flagged_as_spray() {
+        let now = chrono::Utc::now();
+        let mut samples = Vec::new();
+        for i in 0..9 {
+            let repo = if i % 2 == 0 {
+                "COMBINE-lab/salmon"
+            } else {
+                "COMBINE-lab/oarfish"
+            };
+            samples.push(sample_pr(repo, 100 + i, "merged", 3, Some(4), 2, now));
+        }
+        let prov = AuthorProvenance {
+            login: "lab-dev".into(),
+            association: "CONTRIBUTOR".into(),
+            target_repo: Some("COMBINE-lab/salmon".into()),
+            repo_merged_prs: 5,
+            account_age_days: Some(900),
+            ..Default::default()
+        };
+        let computed = compute_provenance_from_samples(prov, samples, now);
+        assert!(computed.signals.iter().all(|s| s.level != "caution"));
+        assert!(computed.signals.iter().any(|s| s.code == "HIGH_VELOCITY_FOCUSED"));
+        assert!(computed.signals.iter().any(|s| s.code == "STRONG_TRACK_RECORD"));
+    }
 }
